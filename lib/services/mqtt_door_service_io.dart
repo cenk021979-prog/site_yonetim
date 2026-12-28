@@ -28,6 +28,7 @@ class MqttDoorService extends ChangeNotifier {
   StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? _messageSub;
 
   bool _connecting = false;
+  Future<void>? _connectFuture;
   bool _connected = false;
   bool _sending = false;
   bool _isDisposed = false;
@@ -54,10 +55,25 @@ class MqttDoorService extends ChangeNotifier {
   String get availabilityTopic => '$_topicPrefix/availability';
 
   Future<void> connect() async {
-    if (_isDisposed || _connected || _connecting) {
+    if (_isDisposed || _connected) {
       return;
     }
+    final inFlight = _connectFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    final future = _doConnect();
+    _connectFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_connectFuture, future)) {
+        _connectFuture = null;
+      }
+    }
+  }
 
+  Future<void> _doConnect() async {
     _connecting = true;
     _lastError = null;
     _notifySafely();

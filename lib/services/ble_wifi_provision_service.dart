@@ -308,10 +308,9 @@ class BleWifiProvisionService {
     if (defaultTargetPlatform == TargetPlatform.android) {
       final scan = await Permission.bluetoothScan.status;
       final connect = await Permission.bluetoothConnect.status;
-      if (scan.isGranted ||
-          scan.isLimited ||
-          connect.isGranted ||
-          connect.isLimited) {
+      final isScanGranted = scan.isGranted || scan.isLimited;
+      final isConnectGranted = connect.isGranted || connect.isLimited;
+      if (isScanGranted && isConnectGranted) {
         return true;
       }
       final location = await Permission.locationWhenInUse.status;
@@ -334,7 +333,7 @@ class BleWifiProvisionService {
       final isConnectGranted =
           connectStatus.isGranted || connectStatus.isLimited;
 
-      if (!isScanGranted && !isConnectGranted) {
+      if (!isScanGranted || !isConnectGranted) {
         final locationStatus = await Permission.locationWhenInUse.request();
         final bluetoothStatus = await Permission.bluetooth.request();
         if (!locationStatus.isGranted && !bluetoothStatus.isGranted) {
@@ -618,7 +617,16 @@ class BleWifiProvisionService {
               : result.message,
         );
       }
-      final BleWifiState state = await readState();
+      final BleWifiState state;
+      try {
+        state = await readState();
+      } catch (_) {
+        return const BleWifiResult(
+          status: 'restarting',
+          message:
+              'Wi-Fi bilgileri cihaza yazildi. Cihaz yeniden baslatiliyor.',
+        );
+      }
       if (state.wifiConnected) {
         return BleWifiResult(
           status: 'connected',

@@ -65,8 +65,9 @@ export function percentCell(bp) {
   if (bp === null || bp === undefined) {
     return null;
   }
-  const padded = String(bp).padStart(3, '0');
-  return Number(`${padded.slice(0, -2)}.${padded.slice(-2)}`);
+  const neg = bp < 0;
+  const padded = String(Math.abs(bp)).padStart(3, '0');
+  return Number(`${neg ? '-' : ''}${padded.slice(0, -2)}.${padded.slice(-2)}`);
 }
 
 const compactDate = (iso) => iso.replace(/-/g, '');

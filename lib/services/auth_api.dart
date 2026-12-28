@@ -3935,7 +3935,21 @@ class AuthApi {
         'code': ?code,
       },
     );
-    _ensureStatus(response, 200);
+    if (response.statusCode == 401) {
+      final errCode = _readErrorCode(response);
+      const sessionCodes = {
+        'UNAUTHORIZED',
+        'TOKEN_REVOKED',
+        'SESSION_EXPIRED',
+        'ACCOUNT_DELETED',
+        'TRIAL_EXPIRED',
+        'TRIAL_REVOKED',
+      };
+      if (sessionCodes.contains(errCode)) {
+        _ensureStatus(response, 200, unauthorizedIsSession: true);
+      }
+    }
+    _ensureStatus(response, 200, unauthorizedIsSession: false);
     final payload = _decodePayload(response);
     final session = _parsePayload('Oturum bilgisi', () {
       final user = payload['user'] as Map<String, dynamic>;

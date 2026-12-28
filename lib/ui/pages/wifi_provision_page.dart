@@ -392,11 +392,20 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
         password: _passwordController.text.trim(),
         mqttCredentials: mqttCredentials,
       );
-      final BleWifiState state = await _service.readState();
+      BleWifiState? state = _deviceState;
+      if (result.status != 'restarting') {
+        try {
+          state = await _service.readState();
+        } catch (_) {
+          // Cihaz yeniden başlatılırken BLE bağlantısı kopmuş olabilir; önceki durumu koru.
+        }
+      }
       if (!mounted) return;
       setState(() {
         _lastResult = result;
-        _deviceState = state;
+        if (state != null) {
+          _deviceState = state;
+        }
         _provisionedDeviceUid = deviceUid;
       });
       HapticFeedback.lightImpact();

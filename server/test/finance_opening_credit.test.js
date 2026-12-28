@@ -54,6 +54,8 @@ function install(overrides = {}) {
     [/^SELECT COUNT\(DISTINCT l\.apartment_id\)::INT AS paid_apartments/, () => ok([{ paid_apartments: 0 }])],
     [/^SELECT COUNT\(\*\)::INT AS n FROM ledger_entries f WHERE/, () => ok([{ n: 0 }])],
     [/^SELECT 1 FROM finance_opening_reverts WHERE site_code = \$1 AND idempotency_key = \$2$/, () => ok()],
+    [/^SELECT DISTINCT l\.apartment_id, COALESCE/, () => ok([{ apartment_id: '11', account_party: 'owner' }])],
+    [/^SELECT 1 FROM finance_refunds/, () => ok()],
     [/^SELECT DISTINCT l\.apartment_id FROM ledger_entries l/, () => ok([{ apartment_id: '11' }, { apartment_id: '12' }])],
     [/^SELECT id FROM apartments WHERE id = ANY/, () => ok()],
     [/FROM finance_period_closures WHERE site_code = \$1 ORDER BY period/, () => ok()],

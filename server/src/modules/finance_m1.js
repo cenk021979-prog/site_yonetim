@@ -57,13 +57,13 @@ export function m1Ctes(siteParam, dateParam, apartmentClause = '') {
         l.id, l.apartment_id, ${M1_ACCOUNT} AS account_party, l.amount_minor AS a, COALESCE(l.due_date, l.entry_date) AS due, (l.late_fee_run_id IS NOT NULL) AS is_lf,
         SUM(l.amount_minor) OVER (PARTITION BY l.apartment_id, ${M1_ACCOUNT} ORDER BY COALESCE(l.due_date, l.entry_date), l.id) AS c
       FROM ledger_entries l
-      WHERE l.site_code = ${siteParam} AND l.kind = 'charge' AND l.entry_date <= ${dateParam}::DATE${apartmentClause}
+      WHERE l.site_code = ${siteParam} AND l.kind = 'charge' AND l.entry_date <= ${dateParam}::DATE${apartmentClause} AND COALESCE(l.source_kind, '') <> 'refund'
         AND NOT EXISTS (SELECT 1 FROM ledger_entries rv WHERE rv.reverses_entry_id = l.id AND rv.entry_date <= ${dateParam}::DATE)
     ),
     pay AS (
       SELECT l.apartment_id, ${M1_ACCOUNT} AS account_party, -SUM(l.amount_minor) AS p
       FROM ledger_entries l
-      WHERE l.site_code = ${siteParam} AND l.kind = 'payment' AND l.entry_date <= ${dateParam}::DATE${apartmentClause}
+      WHERE l.site_code = ${siteParam} AND (l.kind = 'payment' OR (l.kind = 'charge' AND l.source_kind = 'refund')) AND l.entry_date <= ${dateParam}::DATE${apartmentClause}
         AND NOT EXISTS (SELECT 1 FROM ledger_entries rv WHERE rv.reverses_entry_id = l.id AND rv.entry_date <= ${dateParam}::DATE)
       GROUP BY 1, 2
     ),

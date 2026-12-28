@@ -112,7 +112,13 @@ export function comparisonRow({ categoryId, categoryName, plannedMinor, actualMi
   };
 }
 
-const dateOf = (value) => (value === null || value === undefined ? null : value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10));
+const dateOf = (value) => {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  return String(value).slice(0, 10);
+};
 
 export function mapProject(row, today = todayIso()) {
   const provisionalUntil = dateOf(row.provisional_until);

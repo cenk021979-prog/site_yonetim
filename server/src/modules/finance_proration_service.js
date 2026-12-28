@@ -16,7 +16,9 @@ export async function loadTenantIntervals(db, siteCode, apartmentIds, period = n
       to_char(COALESCE(r.move_in_date, (r.created_at AT TIME ZONE 'Europe/Istanbul')::DATE), 'YYYY-MM-DD') AS move_in,
       CASE WHEN r.is_current THEN NULL ELSE to_char(r.move_out_date, 'YYYY-MM-DD') END AS move_out
     FROM apartment_residencies r INNER JOIN site_people sp ON sp.id = r.person_id
+    INNER JOIN apartments a ON a.id = r.apartment_id AND a.site_code = r.site_code
     WHERE r.site_code = $1 AND r.apartment_id = ANY($2::BIGINT[]) AND r.relation = 'tenant'
+      AND COALESCE(a.responsible_party, 'tenant') <> 'owner'
       AND ((r.is_current = TRUE AND sp.is_active = TRUE) OR (r.is_current = FALSE AND r.move_out_date IS NOT NULL))
       AND ($3::DATE IS NULL OR (
         COALESCE(r.move_in_date, (r.created_at AT TIME ZONE 'Europe/Istanbul')::DATE) < ($3::DATE + INTERVAL '1 month')

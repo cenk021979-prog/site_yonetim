@@ -158,6 +158,24 @@ class LocalDoorService {
 
   final Map<String, CachedDeviceLocation> _deviceIpCache = {};
   final List<RawDatagramSocket> _beaconListenerSockets = [];
+  int _wifiBindRefCount = 0;
+  bool _wifiBindHeld = false;
+
+  Future<T> _withWifiBound<T>(Future<T> Function() action) async {
+    if (_wifiBindRefCount == 0) {
+      _wifiBindHeld = await NativeWifiHelper.bindToWifiNetwork();
+    }
+    _wifiBindRefCount += 1;
+    try {
+      return await action();
+    } finally {
+      _wifiBindRefCount -= 1;
+      if (_wifiBindRefCount == 0 && _wifiBindHeld) {
+        _wifiBindHeld = false;
+        await NativeWifiHelper.unbindNetwork();
+      }
+    }
+  }
   Timer? _beaconRefreshTimer;
 
   /// Dinleyici istenen durumda mı? (start/stop idempotansı için)
@@ -690,9 +708,12 @@ class LocalDoorService {
         ip: null,
         message: 'Yerel ağ yanıt vermedi, bulut üzerinden açılıyor.',
       );
-    } finally {
-      // Bağı çöz
-      unawaited(NativeWifiHelper.unbindNetwork());
+    } catch (_) {
+      return const LocalDoorOpenResult(
+        ok: false,
+        ip: null,
+        message: 'Yerel ağ yanıt vermedi, bulut üzerinden açılıyor.',
+      );
     }
   }
 
@@ -791,17 +812,16 @@ class LocalDoorService {
     if (kIsWeb || deviceUid.trim().isEmpty) return false;
     final cached = getCachedDevice(deviceUid);
     if (cached != null) return true;
-    await NativeWifiHelper.bindToWifiNetwork();
-    try {
-      final wifiAddr = await _getWifiAddress();
-      if (wifiAddr == null) return false;
-      final ip = await _discoverDeviceIpViaUdp(deviceUid, wifiAddress: wifiAddr);
-      return ip != null && ip.isNotEmpty;
-    } catch (_) {
-      return false;
-    } finally {
-      await NativeWifiHelper.unbindNetwork();
-    }
+    return _withWifiBound(() async {
+      try {
+        final wifiAddr = await _getWifiAddress();
+        if (wifiAddr == null) return false;
+        final ip = await _discoverDeviceIpViaUdp(deviceUid, wifiAddress: wifiAddr);
+        return ip != null && ip.isNotEmpty;
+      } catch (_) {
+        return false;
+      }
+    });
   }
 
 

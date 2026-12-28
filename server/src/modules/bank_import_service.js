@@ -286,6 +286,12 @@ const requestFingerprint = (input) =>
     .update(JSON.stringify(input.reviewEach === true ? [input.accountId, input.file.sha256, input.expectedHash, 'review_each'] : [input.accountId, input.file.sha256, input.expectedHash]))
     .digest('hex');
 
+const isoDateOf = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) return today(value);
+  return String(value).slice(0, 10);
+};
+
 function importDto(row) {
   return {
     id: num(row.id),
@@ -296,8 +302,8 @@ function importDto(row) {
     line_count: row.line_count,
     duplicate_count: row.duplicate_count,
     status: row.status,
-    statement_from: row.statement_from ? String(row.statement_from).slice(0, 10) : null,
-    statement_to: row.statement_to ? String(row.statement_to).slice(0, 10) : null,
+    statement_from: isoDateOf(row.statement_from),
+    statement_to: isoDateOf(row.statement_to),
     created_at: row.created_at,
     reverted_at: row.reverted_at ?? null,
   };
@@ -441,14 +447,40 @@ export async function revertImport({ siteCode, rawId, body, actor }) {
         if (!(error instanceof PlatformError) || error.code !== 'ENTRY_ALREADY_REVERSED') throw error;
       }
     }
-    await pool.query(`UPDATE bank_statement_lines SET status = 'reverted', decided_at = NOW() WHERE id = $1`, [line.id]);
+    await pool.query(`UPDATE bank_statement_lines SET status = 'reverted', decided_at = NOW() WHERE id = $1 AND status = $2`, [line.id, line.status]);
   }
   const actorInfo = actorFromAuthUser(actor);
-  await withFinanceTransaction(siteCode, async (client) => {
-    await client.query(`DELETE FROM bank_payer_ibans WHERE site_code = $1 AND created_import_id = $2`, [siteCode, id]);
-    await client.query(`UPDATE bank_imports SET status = 'reverted', reverted_by = $2, reverted_at = NOW(), revert_reason = $3 WHERE id = $1`, [id, actorInfo.userCode, reason]);
-    await recordFinanceAudit(client, actor, 'finance.bank_import.reverted', siteCode, id, { lines: lines.rows?.length ?? 0 });
-  });
+  let finalized = false;
+  while (!finalized) {
+    let extraPosted = [];
+    await withFinanceTransaction(siteCode, async (client) => {
+      const impLock = await client.query(`SELECT id, status FROM bank_imports WHERE id = $1 AND site_code = $2 FOR UPDATE`, [id, siteCode]);
+      if (!impLock.rows?.[0]) throw importNotFound();
+      if (impLock.rows[0].status === 'reverted') throw alreadyReverted();
+      const remaining = await client.query(`SELECT id, status, ledger_entry_id FROM bank_statement_lines WHERE import_id = $1 AND status <> 'reverted' ORDER BY id FOR UPDATE`, [id]);
+      if (remaining.rows.some((l) => l.status === 'classified')) throw hasClassified();
+      const newlyPosted = remaining.rows.filter((l) => l.status === 'posted');
+      if (newlyPosted.length > 0) {
+        extraPosted = newlyPosted;
+        return;
+      }
+      for (const l of remaining.rows) {
+        await client.query(`UPDATE bank_statement_lines SET status = 'reverted', decided_at = NOW() WHERE id = $1 AND status = $2`, [l.id, l.status]);
+      }
+      await client.query(`DELETE FROM bank_payer_ibans WHERE site_code = $1 AND created_import_id = $2`, [siteCode, id]);
+      await client.query(`UPDATE bank_imports SET status = 'reverted', reverted_by = $2, reverted_at = NOW(), revert_reason = $3 WHERE id = $1`, [id, actorInfo.userCode, reason]);
+      await recordFinanceAudit(client, actor, 'finance.bank_import.reverted', siteCode, id, { lines: (lines.rows?.length ?? 0) + remaining.rows.length });
+      finalized = true;
+    });
+    for (const line of extraPosted) {
+      try {
+        await reverseEntry({ siteCode, rawId: line.ledger_entry_id, body: { reason, idempotency_key: `blrev:${line.id}` }, actor });
+      } catch (error) {
+        if (!(error instanceof PlatformError) || error.code !== 'ENTRY_ALREADY_REVERSED') throw error;
+      }
+      await pool.query(`UPDATE bank_statement_lines SET status = 'reverted', decided_at = NOW() WHERE id = $1 AND status = 'posted'`, [line.id]);
+    }
+  }
   return { import: { id, status: 'reverted' } };
 }
 

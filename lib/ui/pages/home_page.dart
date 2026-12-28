@@ -567,6 +567,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   late final TextEditingController _profilePhoneController;
 
+  String _lastSyncedFullName = '';
+  String _lastSyncedEmail = '';
+  String _lastSyncedPhone = '';
+
   late final TextEditingController _profilePasswordController;
 
   late final TextEditingController _profileCurrentPasswordController;
@@ -831,14 +835,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _interfaceMode.addListener(_onInterfaceModeChanged);
     unawaited(_interfaceMode.setAccount(session?.id));
 
+    _lastSyncedFullName = session?.fullName ?? '';
+    _lastSyncedEmail = session?.email ?? '';
+    _lastSyncedPhone = phoneFieldInitial(session?.phoneNumber);
+
     _profileFullNameController = TextEditingController(
-      text: session?.fullName ?? '',
+      text: _lastSyncedFullName,
     );
 
-    _profileEmailController = TextEditingController(text: session?.email ?? '');
+    _profileEmailController = TextEditingController(text: _lastSyncedEmail);
 
     _profilePhoneController = TextEditingController(
-      text: phoneFieldInitial(session?.phoneNumber),
+      text: _lastSyncedPhone,
     );
 
     _profilePasswordController = TextEditingController();
@@ -1100,7 +1108,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _moduleAccess.clear();
       _announcements.clear();
       _siteApplications.clear();
+      _lastSyncedFullName = '';
+      _lastSyncedEmail = '';
+      _lastSyncedPhone = '';
+      _profileFullNameController.clear();
+      _profileEmailController.clear();
+      _profilePhoneController.clear();
       return;
+    }
+    final nextFullName = session.fullName;
+    final nextEmail = session.email;
+    final nextPhone = phoneFieldInitial(session.phoneNumber);
+    if (accountChanged || _profileFullNameController.text == _lastSyncedFullName) {
+      if (_profileFullNameController.text != nextFullName) {
+        _profileFullNameController.text = nextFullName;
+      }
+      _lastSyncedFullName = nextFullName;
+    }
+    if (accountChanged || _profileEmailController.text == _lastSyncedEmail) {
+      if (_profileEmailController.text != nextEmail) {
+        _profileEmailController.text = nextEmail;
+      }
+      _lastSyncedEmail = nextEmail;
+    }
+    if (accountChanged || _profilePhoneController.text == _lastSyncedPhone) {
+      if (_profilePhoneController.text != nextPhone) {
+        _profilePhoneController.text = nextPhone;
+      }
+      _lastSyncedPhone = nextPhone;
     }
     if (session.mustChangePassword) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -4893,15 +4928,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     setState(() {
       _busyDeleteSites.remove(site.id);
-      if (_selectedSite?.id == site.id) {
-        _selectedSite = null;
-        _selectedSiteStructure = null;
-      }
-      if (_doorControlSite?.id == site.id) {
-        _doorControlSite = null;
-        _doorControlStructure = null;
-        _doorControlDoor = null;
-        _doorRuntimeStatus = null;
+      if (result.error == null) {
+        if (_selectedSite?.id == site.id) {
+          _selectedSite = null;
+          _selectedSiteStructure = null;
+        }
+        if (_doorControlSite?.id == site.id) {
+          _doorControlSite = null;
+          _doorControlStructure = null;
+          _doorControlDoor = null;
+          _doorRuntimeStatus = null;
+        }
       }
     });
 

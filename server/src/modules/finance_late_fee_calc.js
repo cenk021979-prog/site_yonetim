@@ -25,8 +25,9 @@ export function prepareApartment(rows, graceDays) {
       reversedOn.set(row.reversesId, current === undefined || row.entryDay < current ? row.entryDay : current);
     }
   }
+  const isRefund = (row) => row.kind === 'charge' && (row.sourceKind === 'refund' || row.source_kind === 'refund' || row.refund === true);
   const items = rows
-    .filter((row) => row.kind === 'charge')
+    .filter((row) => row.kind === 'charge' && !isRefund(row))
     .map((row) => {
       const due = row.dueDay === null || row.dueDay === undefined ? row.entryDay : row.dueDay;
       return {
@@ -43,7 +44,7 @@ export function prepareApartment(rows, graceDays) {
     })
     .sort((a, b) => (a.due === b.due ? a.id - b.id : a.due - b.due));
   const pays = rows
-    .filter((row) => row.kind === 'payment')
+    .filter((row) => row.kind === 'payment' || isRefund(row))
     .map((row) => ({ day: row.entryDay, amount: -row.amount, rev: reversedOn.get(row.id) ?? NEVER }));
   return { items, pays };
 }

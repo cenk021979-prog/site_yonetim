@@ -3,6 +3,7 @@
 import { pool } from '../db.js';
 import { actorFromAuthUser } from './audit_service.js';
 import { PlatformError } from './errors.js';
+import { today } from './finance_common.js';
 import { createExpense, voidExpense } from './finance_expenses.js';
 import { createAdjustment, createTransfer, voidTransfer } from './finance_accounts.js';
 import { parseFundField } from './finance_funds.js';
@@ -24,10 +25,16 @@ const idOf = (raw, make = lineNotFound) => {
 const SELECT_LINE = `
   SELECT l.id, l.import_id, l.account_id, l.line_no, to_char(l.value_date, 'YYYY-MM-DD') AS value_date, l.amount_minor::TEXT AS amount_minor, l.description,
          l.counterparty_name, l.counterparty_iban, l.bank_reference, l.status, l.match_method, l.suggested_apartment_id, l.suggested_party, l.ledger_entry_id,
-         l.expense_id, l.movement_id, l.transfer_id, l.classification, l.note, a.unit_label, b.block_name
+         l.expense_id, l.movement_id, l.transfer_id, l.classification, l.note, l.decided_at, a.unit_label, b.block_name
     FROM bank_statement_lines l
     LEFT JOIN apartments a ON a.id = l.suggested_apartment_id
     LEFT JOIN site_blocks b ON b.id = a.block_id`;
+
+const lineAttemptKey = (line) => {
+  if (!line?.decided_at) return '0';
+  const ms = line.decided_at instanceof Date ? line.decided_at.getTime() : Date.parse(line.decided_at);
+  return Number.isFinite(ms) ? String(ms) : '0';
+};
 
 const lineDto = (r) => ({
   id: num(r.id),
@@ -236,8 +243,12 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
   const id = idOf(rawId);
   const kind = body?.kind;
   if (!CLASSIFY_KINDS.includes(kind)) throw invalid('Sınıf geçersiz.');
-  const line = await loadLine(pool, siteCode, id);
-  if (!['unmatched', 'suggested'].includes(line.status)) throw lineNotOpen();
+  const line = await withFinanceTransaction(siteCode, async (client) => {
+    const locked = await loadLine(client, siteCode, id, { lock: true });
+    if (!['unmatched', 'suggested'].includes(locked.status)) throw lineNotOpen();
+    return locked;
+  });
+  const attempt = lineAttemptKey(line);
   const amount = num(line.amount_minor);
   const abs = Math.abs(amount);
   const incoming = amount > 0;
@@ -259,7 +270,7 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
         expense_date: line.value_date,
         account_id: accountId,
         document_kind: 'none',
-        idempotency_key: `bl:${id}:exp`,
+        idempotency_key: `bl:${id}:exp:${attempt}`,
       },
     });
     set.expense_id = res.expense.id;
@@ -271,7 +282,7 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
       rawId: accountId,
       actor,
       now,
-      body: { amount_minor: amount, reason_code: reason, movement_date: line.value_date, note: note || (kind === 'other_income' ? text : null), idempotency_key: `bl:${id}:adj` },
+      body: { amount_minor: amount, reason_code: reason, movement_date: line.value_date, note: note || (kind === 'other_income' ? text : null), idempotency_key: `bl:${id}:adj:${attempt}` },
     });
     set.movement_id = res.movement.id;
   } else if (kind === 'transfer') {
@@ -286,7 +297,7 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
         transfer_date: line.value_date,
         amount_minor: abs,
         description: note || text,
-        idempotency_key: `bl:${id}:tr`,
+        idempotency_key: `bl:${id}:tr:${attempt}`,
       },
     });
     set.transfer_id = res.transfer.id;
@@ -294,7 +305,7 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
   const actorInfo = actorFromAuthUser(actor);
   return withFinanceTransaction(siteCode, async (client) => {
     const r = await client.query(
-      `UPDATE bank_statement_lines SET status = $2, classification = $3, expense_id = $4, movement_id = $5, transfer_id = $6, note = $7, decided_by = $8, decided_at = NOW()
+      `UPDATE bank_statement_lines SET status = $2, classification = $3, expense_id = $4, movement_id = $5, transfer_id = $6, note = $7, decided_by = $8, decided_at = GREATEST(NOW(), COALESCE(decided_at, to_timestamp(0)) + INTERVAL '1 millisecond')
         WHERE id = $1 AND site_code = $9 AND status IN ('unmatched', 'suggested')`,
       [id, set.status, set.classification, set.expense_id, set.movement_id, set.transfer_id, note, actorInfo.userCode, siteCode],
     );
@@ -309,29 +320,45 @@ export async function classifyLine({ siteCode, rawId, body, actor, now = new Dat
 
 export async function unclassifyLine({ siteCode, rawId, actor, now = new Date() }) {
   const id = idOf(rawId);
-  const line = await loadLine(pool, siteCode, id);
-  if (!['classified', 'ignored'].includes(line.status)) throw lineNotOpen();
+  const line = await withFinanceTransaction(siteCode, async (client) => {
+    const locked = await loadLine(client, siteCode, id, { lock: true });
+    if (!['classified', 'ignored'].includes(locked.status)) throw lineNotOpen();
+    return locked;
+  });
+  const attempt = lineAttemptKey(line);
   const reason = 'Banka satırı sınıflaması geri alındı';
   if (line.classification === 'expense') {
-    await voidExpense({ siteCode, rawId: line.expense_id, actor, now, body: { reason, idempotency_key: `bl:${id}:unexp` } });
+    try {
+      await voidExpense({ siteCode, rawId: line.expense_id, actor, now, body: { reason, idempotency_key: `bl:${id}:unexp:${attempt}` } });
+    } catch (error) {
+      if (!(error instanceof PlatformError) || error.code !== 'EXPENSE_ALREADY_VOIDED') throw error;
+    }
   } else if (line.classification === 'transfer') {
-    await voidTransfer({ siteCode, rawId: line.transfer_id, actor, now, body: { reason, idempotency_key: `bl:${id}:untr` } });
+    try {
+      await voidTransfer({ siteCode, rawId: line.transfer_id, actor, now, body: { reason, idempotency_key: `bl:${id}:untr:${attempt}` } });
+    } catch (error) {
+      if (!(error instanceof PlatformError) || error.code !== 'TRANSFER_ALREADY_VOIDED') throw error;
+    }
   } else if (['bank_fee', 'interest', 'other_income'].includes(line.classification)) {
     const reasonCode = { bank_fee: 'bank_fee', interest: 'bank_interest', other_income: 'other' }[line.classification];
-    // Düzeltme hareketinin silinmesi yok: aynı nedenle TERS işaretli yeni hareket (bugünün tarihiyle).
+    // Düzeltme hareketinin silinmesi yok: aynı nedenle TERS işaretli yeni hareket (İstanbul bugünün tarihiyle).
     await createAdjustment({
       siteCode,
       rawId: num(line.account_id),
       actor,
       now,
-      body: { amount_minor: -num(line.amount_minor), reason_code: reasonCode, movement_date: now.toISOString().slice(0, 10), note: reasonCode === 'other' ? 'Banka satırı geri alındı' : null, idempotency_key: `bl:${id}:undo` },
+      body: { amount_minor: -num(line.amount_minor), reason_code: reasonCode, movement_date: today(now), note: reasonCode === 'other' ? 'Banka satırı geri alındı' : null, idempotency_key: `bl:${id}:undo:${attempt}` },
     });
   }
   return withFinanceTransaction(siteCode, async (client) => {
-    await client.query(
-      `UPDATE bank_statement_lines SET status = 'unmatched', classification = NULL, expense_id = NULL, movement_id = NULL, transfer_id = NULL, decided_at = NOW() WHERE id = $1 AND site_code = $2`,
+    const r = await client.query(
+      `UPDATE bank_statement_lines SET status = 'unmatched', classification = NULL, expense_id = NULL, movement_id = NULL, transfer_id = NULL, decided_at = GREATEST(NOW(), COALESCE(decided_at, to_timestamp(0)) + INTERVAL '1 millisecond')
+        WHERE id = $1 AND site_code = $2 AND status IN ('classified', 'ignored')`,
       [id, siteCode],
     );
+    if (!r.rowCount) {
+      return { line: lineDto(await loadLine(client, siteCode, id)) };
+    }
     await recordFinanceAudit(client, actor, 'finance.bank_line.unclassified', siteCode, id, { was: line.classification });
     return { line: lineDto(await loadLine(client, siteCode, id)) };
   });

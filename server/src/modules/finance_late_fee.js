@@ -183,6 +183,7 @@ async function loadLedgerRows(db, siteCode, p2Iso) {
       entryDay: Number(row.entry_day),
       dueDay: row.due_day === null ? null : Number(row.due_day),
       lateFee: row.late_fee === true,
+      sourceKind: row.source_kind ?? null,
       reversesId: row.reverses_entry_id === null ? null : Number(row.reverses_entry_id),
       // Kasa: borcun (etkin) kasasi; 080 oncesi satirda tanimdan turetilir
       fund: effectiveFund({ ...row, amount_minor: row.amount }) ?? 'operating',

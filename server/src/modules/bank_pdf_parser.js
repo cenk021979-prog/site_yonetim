@@ -222,7 +222,7 @@ function fieldsOf(line, cols) {
           f.money += 1;
           continue;
         }
-        if (key === 'amount' && INDICATOR_NEG.has(fold(cell.text)) || INDICATOR_POS.has(fold(cell.text))) {
+        if (key === 'amount' && (INDICATOR_NEG.has(fold(cell.text)) || INDICATOR_POS.has(fold(cell.text)))) {
           f.indicator = fold(cell.text);
           continue;
         }

@@ -11,6 +11,7 @@ import { PlatformError } from './errors.js';
 import { IDEMPOTENCY_KEY_PATTERN } from './bulk_import_body.js';
 import { REASON_MAX, invalidBody, normalizeFreeText, periodLabel, today } from './finance_common.js';
 import { resolveOpenPeriod } from './finance_4b_guard.js';
+import { hasApprovedRefund, refundBlocksPaymentChange } from './finance_refund_guard.js';
 import { pool } from '../db.js';
 import { lockActorRow, recordFinanceAudit, withFinanceTransaction } from './finance_tx.js';
 
@@ -172,6 +173,15 @@ export async function revertOpeningRun({ siteCode, rawRunId, body, actor, now = 
     const ids = apartments.rows.map((row) => Number(row.apartment_id));
     if (ids.length > 0) {
       await client.query(`SELECT id FROM apartments WHERE id = ANY($1::BIGINT[]) AND site_code = $2 ORDER BY id FOR KEY SHARE`, [ids, siteCode]);
+    }
+    const creditAccounts = await client.query(
+      `SELECT DISTINCT l.apartment_id, COALESCE(l.account_party, CASE WHEN l.payer_party = 'tenant' THEN 'tenant' ELSE 'owner' END) AS account_party ${ACTIVE_SQL} AND l.amount_minor < 0 ORDER BY l.apartment_id, account_party`,
+      [siteCode, runId],
+    );
+    for (const acc of creditAccounts.rows ?? []) {
+      if (await hasApprovedRefund(client, { siteCode, apartmentId: Number(acc.apartment_id), accountParty: acc.account_party })) {
+        throw refundBlocksPaymentChange();
+      }
     }
     await lockActorRow(client, actorInfo);
     const openPeriod = await resolveOpenPeriod(client, siteCode, now);

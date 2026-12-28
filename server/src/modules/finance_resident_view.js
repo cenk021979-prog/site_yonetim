@@ -61,7 +61,9 @@ export function residentView(input, { since, today, upTo = null, before = null }
     if (r.reversesId !== null && poolIds.has(r.reversesId)) reversed.add(r.reversesId);
     else orphanReversals.push(r); // asıl kayıt henüz deftere girmedi (ileri tarihli borç): tutarı kendi işaretiyle sayılır
   }
-  const charges = prepared.charges.filter((e) => poolIds.has(e.id) && !reversed.has(e.id));
+  const isRefund = (e) => e.kind === 'charge' && (e.sourceKind === 'refund' || e.source_kind === 'refund');
+  const charges = prepared.charges.filter((e) => poolIds.has(e.id) && !reversed.has(e.id) && !isRefund(e));
+  const refundCharges = prepared.charges.filter((e) => poolIds.has(e.id) && !reversed.has(e.id) && isRefund(e));
   const orphanCharges = orphanReversals.filter((r) => r.amount > 0n);
   const allCharges = orphanCharges.length > 0 ? [...charges, ...orphanCharges].sort(byDue) : charges;
   const credits = [
@@ -69,12 +71,27 @@ export function residentView(input, { since, today, upTo = null, before = null }
     ...orphanReversals.filter((r) => r.amount < 0n),
   ].sort(byEntry);
 
+  const refundTotal = refundCharges.reduce((sum, r) => sum + r.amount, 0n);
+  const creditAvail = new Map(credits.map((p) => [p.id, -p.amount]));
+  if (refundTotal > 0n) {
+    let need = refundTotal;
+    // İadeyi önce kapsam içi (görünür) ödemelerin sonundan/kredisinden, gerekirse kapsam dışından düş.
+    const scopedFirst = [...credits.filter((p) => inScope(p)), ...credits.filter((p) => !inScope(p))];
+    for (const p of scopedFirst) {
+      if (need <= 0n) break;
+      const avail = creditAvail.get(p.id) ?? 0n;
+      const take = avail < need ? avail : need;
+      creditAvail.set(p.id, avail - take);
+      need -= take;
+    }
+  }
+
   const remaining = allCharges.map((c) => c.amount);
   const appliedToHidden = new Map();
   const leftover = new Map();
   let ci = 0;
   for (const p of credits) {
-    let left = -p.amount;
+    let left = creditAvail.get(p.id) ?? 0n;
     let hidden = 0n;
     while (left > 0n && ci < allCharges.length) {
       const take = remaining[ci] < left ? remaining[ci] : left;
@@ -139,5 +156,6 @@ export function residentEntryOf(row) {
     entryDate: row.entry_date,
     dueDate: row.due_date ?? null,
     reversesId: row.reverses_entry_id === null || row.reverses_entry_id === undefined ? null : Number(row.reverses_entry_id),
+    ...(row.source_kind === 'refund' ? { sourceKind: 'refund' } : {}),
   };
 }

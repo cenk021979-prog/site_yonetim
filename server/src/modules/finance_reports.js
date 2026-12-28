@@ -366,6 +366,10 @@ export function rateBp(numerator, denominator) {
   if (denominator <= 0n) {
     return null;
   }
+  if (numerator < 0n) {
+    const val = -Number(((-numerator) * 20000n + denominator) / (denominator * 2n));
+    return val === 0 ? 0 : val;
+  }
   return Number((numerator * 20000n + denominator) / (denominator * 2n));
 }
 

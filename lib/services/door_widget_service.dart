@@ -132,6 +132,7 @@ class DoorWidgetOpenOutcome {
   const DoorWidgetOpenOutcome(
     this.status, {
     this.markOffline = false,
+    this.markOnline = false,
     this.revert = true,
   });
 
@@ -141,6 +142,9 @@ class DoorWidgetOpenOutcome {
   /// Sunucu cihazın çevrimdışı olduğunu bildirdi (ağ hatası DEĞİL).
   final bool markOffline;
 
+  /// Sunucu açma komutunu kabul etti; widget çevrimiçi olarak işaretlenir.
+  final bool markOnline;
+
   /// Kısa süre sonra normal durum metnine dönülsün mü?
   final bool revert;
 }
@@ -149,7 +153,7 @@ class DoorWidgetOpenOutcome {
 @visibleForTesting
 DoorWidgetOpenOutcome mapDoorOpenResponse(int statusCode, String body) {
   if (statusCode == 200 || statusCode == 202) {
-    return const DoorWidgetOpenOutcome('Komut gönderildi ✅');
+    return const DoorWidgetOpenOutcome('Komut gönderildi ✅', markOnline: true);
   }
   String? code;
   try {
@@ -271,11 +275,12 @@ Future<void> _handleOpenAction() async {
   try {
     final outcome = await _performOpen();
 
-    if (outcome.markOffline) {
-      await HomeWidget.saveWidgetData<bool>('is_online', false);
+    if (outcome.markOffline || outcome.markOnline) {
+      final online = outcome.markOnline && !outcome.markOffline;
+      await HomeWidget.saveWidgetData<bool>('is_online', online);
       final index = await HomeWidget.getWidgetData<int>('current_door_index');
       if (index != null) {
-        await HomeWidget.saveWidgetData<bool>('door_${index}_is_online', false);
+        await HomeWidget.saveWidgetData<bool>('door_${index}_is_online', online);
       }
     }
     await HomeWidget.saveWidgetData<String>('door_status', outcome.status);

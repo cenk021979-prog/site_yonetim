@@ -281,7 +281,8 @@ class AuthService extends ChangeNotifier {
         a.email != b.email ||
         a.loginName != b.loginName ||
         a.phoneNumber != b.phoneNumber ||
-        a.trialExpiresAt != b.trialExpiresAt;
+        a.trialExpiresAt != b.trialExpiresAt ||
+        a.mustChangePassword != b.mustChangePassword;
   }
 
   Future<String?> login({
@@ -741,6 +742,9 @@ class AuthService extends ChangeNotifier {
         res.session,
         payload: res.rawPayload,
       );
+    } on SessionExpiredException catch (e) {
+      _handleSessionError(e, usedToken: token);
+      return IdentityAuthResult(error: e.message);
     } on ApiException catch (e) {
       if (e.code == 'CLAIM_VERIFICATION_REQUIRED' || e.statusCode == 409) {
         final cands = e.payload?['candidates'];
@@ -3959,7 +3963,9 @@ class AuthService extends ChangeNotifier {
 
   UserSession? _safeRequireManagementSession() {
     final active = _session;
-    if (active == null || active.role == UserRole.apartmentOwner) {
+    if (active == null ||
+        active.role == UserRole.apartmentOwner ||
+        active.role == UserRole.individual) {
       return null;
     }
     return active;
@@ -4693,11 +4699,15 @@ class AuthService extends ChangeNotifier {
       }
       // Parola değişince eski token'lar iptal olur; sunucunun döndürdüğü yeni token'ı yaz.
       final newToken = res['token'];
-      if (newToken is String &&
-          newToken.isNotEmpty &&
-          newToken != active.token &&
+      final isSelf = targetUserCode == active.id;
+      final tokenChanged =
+          newToken is String && newToken.isNotEmpty && newToken != active.token;
+      if ((tokenChanged || (isSelf && active.mustChangePassword)) &&
           _session?.token == active.token) {
-        final updated = active.copyWith(token: newToken);
+        final updated = active.copyWith(
+          token: tokenChanged ? newToken : active.token,
+          mustChangePassword: isSelf ? false : active.mustChangePassword,
+        );
         _session = updated;
         await _persist();
         final knownDoors = _lastMyDoors;

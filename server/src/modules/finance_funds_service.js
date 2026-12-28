@@ -102,10 +102,17 @@ export async function loadFundBook(db, siteCode) {
     paidByPayment.set(event.paymentId, [...(paidByPayment.get(event.paymentId) ?? []), event]);
   }
 
+  const absorbedRefundByEntryId = new Map();
+  for (const event of allocationEvents) {
+    if (event.refund === true && event.debtId !== undefined && event.debtId !== null) {
+      const debtId = Number(event.debtId);
+      absorbedRefundByEntryId.set(debtId, (absorbedRefundByEntryId.get(debtId) ?? 0n) + event.amount);
+    }
+  }
   const movements = await db.query(
     `
       SELECT m.id, m.kind, m.amount_minor::TEXT AS amount_minor, to_char(m.movement_date, 'YYYY-MM-DD') AS movement_date, m.account_id, a.name AS account_name,
-             o.kind AS original_kind
+             m.ledger_entry_id, o.kind AS original_kind, o.ledger_entry_id AS original_ledger_entry_id
       FROM account_movements m
       INNER JOIN finance_accounts a ON a.id = m.account_id
       LEFT JOIN account_movements o ON o.id = m.reverses_movement_id
@@ -121,6 +128,18 @@ export async function loadFundBook(db, siteCode) {
       events.push({ fund: 'operating', type: 'opening', date: row.movement_date, amount, refId: Number(row.id), label: row.account_name, accountId: Number(row.account_id), accountName: row.account_name });
     } else if (row.kind === 'adjustment' || (row.kind === 'reversal' && row.original_kind === 'adjustment')) {
       events.push({ fund: 'operating', type: 'adjustment', date: row.movement_date, amount, refId: Number(row.id), label: row.account_name, accountId: Number(row.account_id), accountName: row.account_name });
+    } else if (row.kind === 'refund') {
+      const absorbed = row.ledger_entry_id === null || row.ledger_entry_id === undefined ? 0n : (absorbedRefundByEntryId.get(Number(row.ledger_entry_id)) ?? 0n);
+      const unabsorbed = (-amount) - absorbed;
+      if (unabsorbed > 0n) {
+        events.push({ fund: 'operating', type: 'adjustment', date: row.movement_date, amount: -unabsorbed, refId: Number(row.id), label: 'Alacak iadesi', accountId: Number(row.account_id), accountName: row.account_name });
+      }
+    } else if (row.kind === 'reversal' && row.original_kind === 'refund') {
+      const absorbed = row.original_ledger_entry_id === null || row.original_ledger_entry_id === undefined ? 0n : (absorbedRefundByEntryId.get(Number(row.original_ledger_entry_id)) ?? 0n);
+      const unabsorbed = amount - absorbed;
+      if (unabsorbed > 0n) {
+        events.push({ fund: 'operating', type: 'adjustment', date: row.movement_date, amount: unabsorbed, refId: Number(row.id), label: 'Alacak iadesi iptali', accountId: Number(row.account_id), accountName: row.account_name });
+      }
     }
   }
 
