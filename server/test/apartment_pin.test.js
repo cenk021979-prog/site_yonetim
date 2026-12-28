@@ -414,21 +414,19 @@ describe('servisler: oluşturma / sıfırlama / e-posta', () => {
     assert.equal(mapApartmentRow(apartment).resident_pin_code, pinCode);
   });
 
-  it('resetApartmentPin (sakin KENDİ parolasını belirlemiş): YÖNETİCİ e-posta olsa da olmasa da 409 APARTMENT_PIN_RESET_NEEDS_SUPER; ROLLBACK, hiçbir erişim adımı yok', async () => {
+  it('resetApartmentPin (sakin KENDİ parolasını belirlemiş dahili hesap): YÖNETİCİ e-posta olsa da olmasa da sıfırlar, COMMIT olur, erişimler kapanır, audit resident_chosen_password:true', async () => {
     for (const email of ['ayse@example.com', null, '   ']) {
       client = resetClient({ issued: false, email });
       pool.connect = async () => client;
-      await assert.rejects(
-        () => resetApartmentPin(3, { actor: manager }),
-        (error) => error.statusCode === 409 && error.code === 'APARTMENT_PIN_RESET_NEEDS_SUPER' && error.message === APARTMENT_PIN_ERROR_MESSAGES.APARTMENT_PIN_RESET_NEEDS_SUPER,
-        `e-posta: ${email}`,
-      );
-      assert.equal(client.log.at(-1).sql, 'ROLLBACK');
-      assert.equal(
-        client.log.some((e) => e.sql === 'COMMIT' || /^(UPDATE guest_passes|UPDATE qr_access_tokens|DELETE FROM push|UPDATE apartments|INSERT INTO audit_log)/.test(e.sql)),
-        false,
-        'parola değişikliği ROLLBACK ile geri alınır; işaret / misafir geçişi / karekod / bildirim / audit adımlarına gelinmez',
-      );
+      const res = await resetApartmentPin(3, { actor: manager });
+      assert.equal(res.apartment.issued_pin_code, res.pinCode, `e-posta: ${email}`);
+      assert.ok(client.log.some((e) => e.sql === 'UPDATE apartments SET resident_pin_issued = TRUE, resident_pin_code = NULL WHERE id = $1'));
+      for (const re of [/^UPDATE guest_passes SET is_active = FALSE/, /^UPDATE qr_access_tokens SET is_active = FALSE/, /^DELETE FROM push_devices/, /^DELETE FROM push_outbox/]) {
+        assert.ok(client.log.some((e) => re.test(e.sql)), `${re} kapatilmali`);
+      }
+      const auditInsert = client.log.find((e) => e.sql.startsWith('INSERT INTO audit_log'));
+      assert.equal(JSON.parse(auditInsert.params[7]).resident_chosen_password, true);
+      assert.equal(client.log.at(-1).sql, 'COMMIT');
     }
     assert.equal(
       APARTMENT_PIN_ERROR_MESSAGES.APARTMENT_PIN_RESET_NEEDS_SUPER,

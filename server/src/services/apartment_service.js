@@ -614,14 +614,15 @@ export async function apartmentPinResetBody(apartmentId, reset, { sendEmail = tr
  * Eski PIN'le edinilmiş JWT DIŞI erişim de AYNI işlemde kapanır: hesabın oluşturduğu misafir geçişleri pasif, kapı karekod belirteçleri iptal,
  * telefon bildirimi cihaz kayıtları / kuyruğu silinir (credential_revocation.revokeCredentialAccess; people_service ile ORTAK kural).
  *
- * Yetki kuralı (inceleme 2. tur P2): sakin parolasını KENDİSİ belirlemişse (resident_pin_issued FALSE) YÖNETİCİ sıfırlayamaz: e-posta olsa da olmasa
- * da 409 APARTMENT_PIN_RESET_NEEDS_SUPER ve ROLLBACK (parola, işaret, misafir geçişi, karekod, bildirim kaydı DEĞİŞMEZ). Yalnız süper kullanıcı
- * sıfırlayabilir. Sıfırlama sonrası işaret TRUE olur (PIN artık yönetimin verdiği PIN'dir) ve PIN bir kez gösterilir.
+ * Yetki kuralı: yalnız dahili (@ahbu.local) daire hesapları sıfırlanabilir; gerçek e-postalı hesaplarda 409 APARTMENT_PIN_NOT_RESETTABLE döner.
+ * Dahili (@ahbu.local) hesapta sakin ilk şifresini değiştirmiş olsa bile (resident_pin_issued FALSE) site yöneticisi ve süper kullanıcı sıfırlayabilir;
+ * residentChosen bilgisi audit_log details.resident_chosen_password alanında kaydedilir. Sıfırlama sonrası işaret TRUE olur ve PIN bir kez gösterilir.
  * Kilit sırası: apartments -> users -> misafir geçişi / karekod / bildirim (resetApartmentResident ve yönetici devriyle aynı başlangıç; 40P01 önleme).
  * bcrypt özeti kilit ALINMADAN hesaplanır.
  * @returns {Promise<{ apartment: object, pinCode: string, revoked: object }>}
  */
 export async function resetApartmentPin(apartmentId, { actor = null, actorIsSuper = false } = {}) {
+  void actorIsSuper;
   const pinCode = generateApartmentPin();
   const passwordHash = await hashPassword(pinCode);
   const client = await pool.connect();
@@ -655,12 +656,9 @@ export async function resetApartmentPin(apartmentId, { actor = null, actorIsSupe
       throw apartmentPinError('APARTMENT_PIN_NOT_RESETTABLE');
     }
     user = userRes.rows[0];
-    // Sakin parolasını kendisi belirlemiş: yalnız süper kullanıcı sıfırlayabilir. (Hata ROLLBACK'i yukarıdaki parola değişikliğini de geri alır;
-    // misafir geçişi / karekod / bildirim adımları bu kontrolden SONRADIR.)
+    // Dahili (@ahbu.local) hesaplarda sakin parolasını kendisi belirlemiş olsa bile site yöneticisi ve süper kullanıcı sıfırlayabilir;
+    // residentChosen bilgisi denetim kaydında (audit_log) tutulur.
     const residentChosen = apt.resident_pin_issued !== true;
-    if (residentChosen && !actorIsSuper) {
-      throw apartmentPinError('APARTMENT_PIN_RESET_NEEDS_SUPER');
-    }
     const userCode = Number(user.user_code);
     await client.query(
       `UPDATE apartments SET resident_pin_issued = TRUE, resident_pin_code = NULL WHERE id = $1`,

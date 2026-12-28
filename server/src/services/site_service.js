@@ -565,6 +565,34 @@ export function isDeviceVisibleToManagedSites(device, managedSiteCodes, authUser
   return false;
 }
 
+export function isUnassignedCompanyStockDevice(device) {
+  if (!device || device.is_defective) {
+    return false;
+  }
+  if (
+    device.site_code != null ||
+    device.assigned_door_site_code != null ||
+    device.assigned_door_id != null
+  ) {
+    return false;
+  }
+  if (device.owner_user_id == null && device.assigned_user_code == null) {
+    return true;
+  }
+  if (device.owner_user_id != null && device.owner_role === 'super_user') {
+    if (device.assigned_user_code == null) {
+      return true;
+    }
+    if (
+      device.owner_user_code != null &&
+      Number(device.assigned_user_code) === Number(device.owner_user_code)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function siteHasApprovedStatus(siteCode, db = pool) {
   const result = await db.query(
     `

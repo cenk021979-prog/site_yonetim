@@ -1787,9 +1787,9 @@ List<SirketMenuItem> _itemsForRole(
         SirketMenuItem.profilim,
         SirketMenuItem.moduller,
         SirketMenuItem.kayitliCihazlar,
+        SirketMenuItem.bluetoothWifiKur,
         SirketMenuItem.katilimVeKurulum,
         SirketMenuItem.yeniSite,
-        SirketMenuItem.bluetoothWifiKur,
       ];
     case UserRole.apartmentOwner:
       return const [

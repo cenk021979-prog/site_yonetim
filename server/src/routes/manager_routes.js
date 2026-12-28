@@ -49,6 +49,7 @@ import {
   getSiteStructure,
   getManagedSiteCodes,
   isDeviceVisibleToManagedSites,
+  isUnassignedCompanyStockDevice,
   siteHasApprovedStatus,
   siteExists,
   getOrCreateSiteJoinToken,
@@ -606,6 +607,9 @@ managerRouter.post('/manager/sites/:id/join-token/rotate', authRequired, require
 // Cihazlar
 // ---------------------------------------------------------------------------
 
+const DEVICE_NOT_CLAIMED_MESSAGE =
+  "Bu cihaz şirket envanterinde kayıtlı ancak henüz hesabınıza ekli değil. Önce 'Cihaz Ekle' bölümünden cihaz karekodunu okutun, ardından Wi-Fi kurulumunu yapın.";
+
 // GET /manager/devices/lookup
 managerRouter.get('/manager/devices/lookup', authRequired, requireSiteManager, async (req, res) => {
   const deviceUid = String(req.query.device_uid || '').trim().toUpperCase();
@@ -620,6 +624,12 @@ managerRouter.get('/manager/devices/lookup', authRequired, requireSiteManager, a
     }
     const managedSiteCodes = await getManagedSiteCodes(req.authUser);
     if (!isDeviceVisibleToManagedSites(device, managedSiteCodes, req.authUser)) {
+      if (isUnassignedCompanyStockDevice(device)) {
+        return res.status(403).json({
+          code: 'DEVICE_NOT_CLAIMED',
+          error: DEVICE_NOT_CLAIMED_MESSAGE,
+        });
+      }
       return res.status(404).json({ error: 'Cihaz sirket hesabinda kayitli degil.' });
     }
     return res.status(200).json({ device: mapDeviceRow(device) });
@@ -655,6 +665,12 @@ managerRouter.post('/manager/devices/mqtt-credentials', authRequired, requireSit
 
     const managedSiteCodes = await getManagedSiteCodes(req.authUser);
     if (!isDeviceVisibleToManagedSites(device, managedSiteCodes, req.authUser)) {
+      if (isUnassignedCompanyStockDevice(device)) {
+        return res.status(403).json({
+          code: 'DEVICE_NOT_CLAIMED',
+          error: DEVICE_NOT_CLAIMED_MESSAGE,
+        });
+      }
       return res.status(404).json({ error: 'Cihaz sirket hesabinda kayitli degil.' });
     }
 
@@ -833,7 +849,7 @@ managerRouter.post('/manager/apartments/:id/reset-pin', authRequired, requireSit
       return res.status(403).json({ error: 'Bu daireyi yonetme yetkiniz yok.' });
     }
 
-    // Sakin parolasını kendisi belirlemişse (resident_pin_issued FALSE) yönetici sıfırlayamaz: 409 APARTMENT_PIN_RESET_NEEDS_SUPER (yalnız süper).
+    // Dahili (@ahbu.local) daire hesaplarında site yöneticisi ve süper kullanıcı sıfırlayabilir; gerçek e-postalı hesaplar 409 APARTMENT_PIN_NOT_RESETTABLE döner.
     const reset = await resetApartmentPin(apartmentId, { actor: req.authUser, actorIsSuper: req.authUser?.role === 'super_user' });
     // PIN değişti ve commit edildi: yerel kontrol belirteci yenilemesi düşerse de PIN BİR KEZ gösterilsin (aksi halde kaybolurdu).
     await rotateLocalControlTokensForSite(Number(reset.apartment.site_code), 'apartment_pin_reset_by_manager').catch((rotateError) => {
@@ -959,18 +975,31 @@ managerRouter.post('/manager/doors/:id/replace-device', authRequired, requireSit
       return res.status(403).json({ error: 'Bu kapiyi yonetme yetkiniz yok.' });
     }
 
+    const markOldDefective =
+      req.body.mark_old_defective === true || req.body.markOldDefective === true;
+    const rawDefectiveReason = req.body.defective_reason ?? req.body.defectiveReason;
+    const defectiveReason =
+      rawDefectiveReason === undefined || rawDefectiveReason === null
+        ? null
+        : String(rawDefectiveReason).trim().slice(0, 240) || null;
+
     const result = await replaceDoorDevice({
       doorId,
       newDeviceInput,
       newDeviceId,
       authUser: req.authUser,
+      markOldDefective,
+      defectiveReason,
     });
     return res.status(200).json({
       ok: true,
       door: mapDoorRow(result.door),
       old_device_uid: result.oldDeviceUid,
       new_device_uid: result.newDeviceUid,
-      message: 'Cihaz basariyla degistirildi. Kapi yetkileri ve ayarlari aynen korundu.',
+      old_device_marked_defective: Boolean(result.oldDeviceMarkedDefective),
+      message: result.oldDeviceMarkedDefective
+        ? 'Cihaz basariyla degistirildi ve eski cihaz arizali olarak isaretlendi. Kapi yetkileri ve ayarlari aynen korundu.'
+        : 'Cihaz basariyla degistirildi. Kapi yetkileri ve ayarlari aynen korundu.',
     });
   } catch (error) {
     if (error?.message === 'DEVICE_NOT_FOUND') {

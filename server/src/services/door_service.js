@@ -8,6 +8,7 @@ import {
   isDeviceAssignableToManagedSite,
   isDeviceInManagerScope,
   isDeviceOwnedByAuthUser,
+  isUnassignedCompanyStockDevice,
 } from './site_service.js';
 import { auditLog } from '../utils/helpers.js';
 import { parsePositiveDoorId } from './door_access_policy.js';
@@ -99,9 +100,9 @@ export async function recordDoorAccessLog({
           apartment_label,
           trigger_type,
           opened_at,
-          ip_address,
-          device_uid
-        )
+          ip_address,
+          device_uid
+        )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       `,
       [
@@ -840,7 +841,14 @@ async function withActorIds(client, authUser) {
  * - Yeni cihaz (QR/UID ile veya deviceId ile) hesaba bağlanır ve aynı kapıya atanır.
  * - Kapı ID'si (site_doors.id), kapı yetkileri ve blok ayarları aynen korunur.
  */
-export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, authUser }) {
+export async function replaceDoorDevice({
+  doorId,
+  newDeviceInput,
+  newDeviceId,
+  authUser,
+  markOldDefective = false,
+  defectiveReason = null,
+}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -907,9 +915,13 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
             devices.owner_user_id,
             devices.assigned_user_code,
             devices.is_defective,
-            assigned_door.site_code AS assigned_door_site_code
+            assigned_door.id AS assigned_door_id,
+            assigned_door.site_code AS assigned_door_site_code,
+            owner_u.user_code AS owner_user_code,
+            owner_u.role AS owner_role
           FROM devices
           LEFT JOIN site_doors assigned_door ON assigned_door.assigned_device_id = devices.id
+          LEFT JOIN users owner_u ON owner_u.id = devices.owner_user_id
           WHERE devices.id = $1
           LIMIT 1
         `,
@@ -936,9 +948,13 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
       let findDev = await client.query(
         `SELECT devices.id, devices.device_uid, devices.site_code, devices.owner_user_id,
                 devices.assigned_user_code, devices.is_defective,
-                assigned_door.site_code AS assigned_door_site_code
+                assigned_door.id AS assigned_door_id,
+                assigned_door.site_code AS assigned_door_site_code,
+                owner_u.user_code AS owner_user_code,
+                owner_u.role AS owner_role
          FROM devices
          LEFT JOIN site_doors assigned_door ON assigned_door.assigned_device_id = devices.id
+         LEFT JOIN users owner_u ON owner_u.id = devices.owner_user_id
          WHERE UPPER(devices.device_uid) = $1 
             OR UPPER(devices.device_uid) = $2 
             OR UPPER(REPLACE(REPLACE(devices.device_uid, ':', ''), '-', '')) = $1 
@@ -950,8 +966,9 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
         const existingDev = findDev.rows[0];
         await assertDeviceInScope(existingDev);
         const hasOwner = existingDev.owner_user_id != null || existingDev.assigned_user_code != null;
+        const isCompanyStock = isUnassignedCompanyStockDevice(existingDev);
         // Başkasına ait mi? (owner_user_id ↔ users.id, assigned_user_code ↔ user_code; ikisi de kontrol edilir)
-        if (hasOwner && authUser?.role !== 'super_user' && !isDeviceOwnedByAuthUser(existingDev, actor)) {
+        if (hasOwner && !isCompanyStock && authUser?.role !== 'super_user' && !isDeviceOwnedByAuthUser(existingDev, actor)) {
           throw doorServiceError('DEVICE_OWNED_BY_ANOTHER', 409);
         }
         // Sahip atanmamışsa bu kullanıcıya sahiplendir (owner_user_id = users.id; user_code değil -> FK ihlali olmaz).
@@ -964,6 +981,21 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
             [actor.db_id, actor.user_code, existingDev.id],
           );
           if (claimRes.rowCount === 0) {
+            throw doorServiceError('DEVICE_OWNED_BY_ANOTHER', 409);
+          }
+          existingDev.owner_user_id = actor.db_id;
+          existingDev.assigned_user_code = actor.user_code;
+        } else if (isCompanyStock && authUser?.role !== 'super_user') {
+          const transferRes = await client.query(
+            `UPDATE devices
+             SET owner_user_id = $1, assigned_user_code = $2, claimed_at = NOW()
+             WHERE id = $3
+               AND owner_user_id = $4
+               AND site_code IS NULL
+               AND COALESCE(is_defective, FALSE) = FALSE`,
+            [actor.db_id, actor.user_code, existingDev.id, existingDev.owner_user_id],
+          );
+          if (transferRes.rowCount === 0) {
             throw doorServiceError('DEVICE_OWNED_BY_ANOTHER', 409);
           }
           existingDev.owner_user_id = actor.db_id;
@@ -1003,11 +1035,19 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
         oldDeviceUid = oldDevRes.rows[0].device_uid;
       }
 
-      // Eski cihazı kapıdan ve siteden boşa çıkar (arızalı cihaz serbest kalır)
-      await client.query(
-        `UPDATE devices SET site_code = NULL, gate_name = NULL WHERE id = $1`,
-        [oldDeviceId],
-      );
+      // Eski cihazı kapıdan ve siteden boşa çıkar (isteğe bağlı olarak arızalı işaretle)
+      if (markOldDefective === true) {
+        const cleanReason = String(defectiveReason ?? '').trim().slice(0, 240) || 'Arızalı cihaz değişimi';
+        await client.query(
+          `UPDATE devices SET site_code = NULL, gate_name = NULL, is_defective = TRUE, defective_reason = $2, defective_at = NOW() WHERE id = $1`,
+          [oldDeviceId, cleanReason],
+        );
+      } else {
+        await client.query(
+          `UPDATE devices SET site_code = NULL, gate_name = NULL WHERE id = $1`,
+          [oldDeviceId],
+        );
+      }
     }
 
     // 4. Yeni cihaz başka bir kapıda tanımlıysa oradan boşa çıkar
@@ -1082,6 +1122,7 @@ export async function replaceDoorDevice({ doorId, newDeviceInput, newDeviceId, a
       door: updatedDoorRes.rows[0],
       oldDeviceUid,
       newDeviceUid: targetDeviceUid,
+      oldDeviceMarkedDefective: Boolean(oldDeviceId && markOldDefective === true),
     };
   } catch (error) {
     await client.query('ROLLBACK');

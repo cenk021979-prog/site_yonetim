@@ -12,6 +12,7 @@ import 'package:site_kapi_kontrol/ui/widgets/list_parts.dart' show filledToneSty
 enum ClaimDeviceAssignOutcome {
   assigned,
   createDoor,
+  setupWifi,
   dismissed,
 }
 
@@ -213,6 +214,16 @@ class _ClaimDeviceAssignDialogState extends State<ClaimDeviceAssignDialog> {
     );
   }
 
+  void _setupWifi() {
+    HapticFeedback.lightImpact();
+    Navigator.of(context).pop(
+      ClaimDeviceAssignResult(
+        outcome: ClaimDeviceAssignOutcome.setupWifi,
+        site: _selectedSite,
+      ),
+    );
+  }
+
   void _dismiss() {
     Navigator.of(context).pop(
       ClaimDeviceAssignResult(
@@ -232,7 +243,8 @@ class _ClaimDeviceAssignDialogState extends State<ClaimDeviceAssignDialog> {
 
     return AppDialog(
       title: 'Cihaz Başarıyla Eklendi',
-      subtitle: 'Cihaz (${widget.deviceUid}) hesabınıza bağlandı.',
+      subtitle:
+          'Cihaz (${widget.deviceUid}) hesabınıza bağlandı. Şimdi kapıya atayın veya doğrudan Wi-Fi kurun.',
       icon: Icons.check_circle_outline,
       tone: AppTone.success,
       actions: [
@@ -240,6 +252,12 @@ class _ClaimDeviceAssignDialogState extends State<ClaimDeviceAssignDialog> {
           key: const ValueKey<String>('claim_device_later_btn'),
           onPressed: _isAssigning ? null : _dismiss,
           child: const Text('Daha Sonra'),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey<String>('claim_device_wifi_btn'),
+          onPressed: _isAssigning ? null : _setupWifi,
+          icon: const Icon(Icons.bluetooth_searching_rounded, size: 18),
+          label: const Text('Wi-Fi Kur (BT)'),
         ),
         OutlinedButton(
           key: const ValueKey<String>('claim_device_create_door_btn'),

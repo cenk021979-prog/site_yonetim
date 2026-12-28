@@ -72,9 +72,9 @@ class BluetoothWifiView extends StatelessWidget {
         title: 'Kurulum Adımları',
         tone: AppTone.info,
         child: Text(
-          '• Cihazınızın enerjisinin açık ve kurulum modunda olduğundan emin olun.\n'
-          '• Telefon veya bilgisayarınızın Bluetooth bağlantısını etkinleştirip yakındaki cihazı seçin.\n'
-          '• Sitenizdeki 2.4 GHz Wi-Fi ağ adını ve parolasını girerek cihazı sunucuya bağlayın.',
+          '1. Cihazı hesabınıza ekleyin (veya BT ile bağlandıktan sonra tek tıkla ekleyin).\n'
+          '2. Cihazınızın enerjisinin açık ve kurulum modunda olduğundan emin olun; Bluetooth ile bağlanıp 2.4 GHz Wi-Fi bilgilerini kaydedin.\n'
+          '3. Wi-Fi tamamlanınca cihazı doğrudan bir kapıya atayın.',
           style: th.bodySmall?.copyWith(color: p.textMuted, height: 1.55),
         ),
       ),

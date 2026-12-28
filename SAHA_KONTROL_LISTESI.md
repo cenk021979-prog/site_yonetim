@@ -5586,3 +5586,20 @@ Yeni kayıt olan veya daireye eklenen sakinlere kullanıcı adı atanırken `318
 - [ ] **194.5. Katılım başvurusunda yerinde hesap bağlama ve zayıf sinyalin engel olmaması:** Aynı ad/soyada veya kullanıcı adı benzerliğine sahip fakat farklı e-posta/telefonlu kullanıcıların katılım başvurusu ve yönetici onayının `ACCOUNT_CLAIM_REQUIRED` ile ENGELLENMEDİĞİNİ (yönetici kartında yalnız bilgilendirici zayıf rozet çıktığını); güçlü e-posta/telefon çakışmasında ise *"Daire Hesabımı Bağla"* düğmesiyle kullanıcı çıkış yaptırılmadan yerinde birleştirme (`identity.account_merged`) yapılabildiğini doğrulayın.
 - [ ] **194.6. Denetim kayıtları ve geriye uyumluluk:** Birleştirme ve hesap sahiplenme sonrasında `audit_log` ve Denetim Kayıtları ekranında `identity.account_claimed` (*Daire hesabı doğrulandı ve bağlandı*) ve `identity.account_merged` (*Mevcut daire hesabı birleştirildi*) kayıtlarının göründüğünü; diğer hesap silme, kapı kontrolü ve giriş yollarının sorunsuz çalıştığını doğrulayın.
 
+
+---
+
+## 195. Birleştirilmiş Cihaz Yaşam Döngüsü ve Yönlendirmeli Kurulum Akışı (2026-12-27)
+
+- [ ] **195.1. Saf şirket stoğu kaydı (Python aracı):** `company_qr_tool` ile yeni bir cihaz kaydedin (`owner_user_code` göndermeden). Veritabanında `devices.owner_user_id` ve `assigned_user_code` alanlarının `NULL` olarak açıldığını, MQTT kimliği ve ACL kaydının oluştuğunu ve süper kullanıcının cihazı doğrudan envanterde görebildiğini doğrulayın.
+- [ ] **195.2. BT Wi-Fi kurulumunda tek tık sahiplenme:** Henüz hesaba eklenmemiş bir stok cihaza Site Yöneticisi hesabıyla Bluetooth üzerinden bağlanıp Wi-Fi kaydetmeyi deneyin. `403 DEVICE_NOT_CLAIMED` sonrası aynı ekranda `"Hesabıma Ekle ve Wi-Fi Kaydet"` kartının çıktığını, tek dokunuşta cihazın sahiplenilip Wi-Fi + MQTT bilgilerinin kaydedildiğini ve ardından `"Bu Cihazı Kapıya Ata"` kartının göründüğünü doğrulayın.
+- [ ] **195.3. Cihaz ekleme sonrası yönlendirmeli akış:** `"Cihaz Ekle"` ile karekod okutulduğunda açılan `"Cihaz Başarıyla Eklendi"` penceresinde `"Kapıya Ata"`, `"Yeni Kapı Oluştur"`, `"Wi-Fi Kur (BT)"` ve `"Daha Sonra"` seçeneklerinin çalıştığını; her adımdan sonra hedef cihazın otomatik seçilip en üstte vurgulandığını doğrulayın.
+- [ ] **195.4. Arızalı cihaz değiştirme ve arızalı işaretleme:** Kapı kartından `"Arızalı Cihazı Değiştir"` ekranını açın; eski cihaz için `"Eski cihazı arızalı olarak işaretle"` kutusunun varsayılan seçili olduğunu doğrulayın. Şirket stoğundaki (eski `super_user` stok kayıtları dahil) yeni cihaz QR kodunu okuttuğunuzda `409` hatası almadan değişimin tamamlandığını, eski cihazın arızalı listesine düştüğünü ve işlem sonunda `"Wi-Fi Kur"` hızlı düğmesinin çıktığını doğrulayın.
+- [ ] **195.5. Birleşik yönetici menüsü ve cihaz kartı:** Site Yöneticisi Ayarlar panelinde `"Kayıtlı Cihazlar"` ve `"Bluetooth ile Wi-Fi Kur"` öğelerinin art arda yer aldığını, cihaz kartında `"Wi-Fi Kur"` düğmesinin bulunduğunu ve 320×640 büyük yazı / koyu tema görünümünde taşma olmadığını doğrulayın.
+
+---
+
+## 196. Dahili (@ahbu.local) Hesaplarda Yönetici PIN Sıfırlama ve Türkçe Kullanıcı Adı Girişi (2026-12-27)
+
+- [ ] **196.1. Dahili hesapta site yöneticisi PIN sıfırlama:** İlk şifresini değiştirmiş (`must_change_password = false`, `resident_pin_issued = false`) dahili `@ahbu.local` daire hesabında Site Yöneticisi hesabıyla Daireler ve Kişiler ekranlarından `"PIN'i Sıfırla"` / `"Geçici Şifre / PIN Sıfırla"` işlemini çalıştırın. `409` almadan geçici PIN üretildiğini, bir kez gösterildiğini, eski oturumun düştüğünü ve giriş kilidinin açıldığını; gerçek e-postalı kendi parolasını belirlemiş hesaplarda ise sıfırlamanın hâlâ `409` ile engellendiğini doğrulayın.
+- [ ] **196.2. Türkçe karakter ve büyük `İ` ile kullanıcı adı girişi:** ASCII `login_name` değerine sahip hesaplarda giriş ekranından `İlker.caliskan`, `Sertunç.keskin`, `Aydın`, `Erdem.Koç` gibi büyük `İ` veya Türkçe harf içeren kullanıcı adlarıyla doğru şifreyi girin. `401` almadan girişin `200 OK` ile tamamlandığını doğrulayın.

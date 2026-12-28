@@ -26,6 +26,8 @@ class CompanyDevicesView extends StatelessWidget {
     required this.onDeleteDevice,
     this.onDownloadFirmwareReportPdf,
     this.onRegisterNewDevice,
+    this.onSetupDeviceWifi,
+    this.onOpenWifiProvision,
     this.onToggleDefect,
     this.onReleaseOwnership,
     this.onOpenQrRegistration,
@@ -46,6 +48,8 @@ class CompanyDevicesView extends StatelessWidget {
   final ValueChanged<DeviceRecord> onDeleteDevice;
   final VoidCallback? onDownloadFirmwareReportPdf;
   final VoidCallback? onRegisterNewDevice;
+  final ValueChanged<DeviceRecord>? onSetupDeviceWifi;
+  final VoidCallback? onOpenWifiProvision;
   final ValueChanged<DeviceRecord>? onToggleDefect;
   final ValueChanged<DeviceRecord>? onReleaseOwnership;
   final VoidCallback? onOpenQrRegistration;
@@ -153,6 +157,9 @@ class CompanyDevicesView extends StatelessWidget {
         onEdit: () => onEditDevice(device),
         onAssignToDoor: () => onAssignDeviceToDoor(device),
         onDelete: () => onDeleteDevice(device),
+        onSetupWifi: onSetupDeviceWifi != null
+            ? () => onSetupDeviceWifi!(device)
+            : null,
         onToggleDefect: onToggleDefect != null
             ? () => onToggleDefect!(device)
             : null,
@@ -239,12 +246,32 @@ class CompanyDevicesView extends StatelessWidget {
                 ],
               ),
             ],
-            if (!isSuperUser && onRegisterNewDevice != null && devices.isNotEmpty) ...[
+            if (!isSuperUser &&
+                (onRegisterNewDevice != null ||
+                    onOpenWifiProvision != null)) ...[
               const SizedBox(height: AppSpace.md),
-              ElevatedButton.icon(
-                onPressed: onRegisterNewDevice,
-                icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
-                label: const Text('Yeni Cihaz Kaydet (Kutu QR / Seri No)'),
+              Text(
+                'Kurulum Sırası: 1. Cihaz Ekle (Kutu QR) → 2. Wi-Fi Kur (BT) → 3. Kapıya Ata',
+                style: th.bodySmall?.copyWith(color: p.textSecondary),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              Wrap(
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.sm,
+                children: [
+                  if (onRegisterNewDevice != null && devices.isNotEmpty)
+                    ElevatedButton.icon(
+                      onPressed: onRegisterNewDevice,
+                      icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                      label: const Text('Yeni Cihaz Ekle (Kutu QR)'),
+                    ),
+                  if (onOpenWifiProvision != null)
+                    OutlinedButton.icon(
+                      onPressed: onOpenWifiProvision,
+                      icon: const Icon(Icons.bluetooth_searching_rounded, size: 20),
+                      label: const Text('Bluetooth ile Wi-Fi Kur'),
+                    ),
+                ],
               ),
             ],
           ],

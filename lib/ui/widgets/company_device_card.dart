@@ -59,6 +59,7 @@ class CompanyDeviceCard extends StatefulWidget {
     required this.onEdit,
     required this.onAssignToDoor,
     required this.onDelete,
+    this.onSetupWifi,
     this.onToggleDefect,
     this.onReleaseOwnership,
   });
@@ -69,6 +70,7 @@ class CompanyDeviceCard extends StatefulWidget {
   final VoidCallback onEdit;
   final VoidCallback onAssignToDoor;
   final VoidCallback onDelete;
+  final VoidCallback? onSetupWifi;
   final VoidCallback? onToggleDefect;
   final VoidCallback? onReleaseOwnership;
 
@@ -293,6 +295,13 @@ class _CompanyDeviceCardState extends State<CompanyDeviceCard> {
               icon: const Icon(Icons.meeting_room_outlined, size: 16),
               label: const Text('Kapıya Ata'),
             ),
+            if (widget.onSetupWifi != null)
+              OutlinedButton.icon(
+                onPressed: widget.onSetupWifi,
+                style: tonalActionStyle(context, tone: AppTone.info),
+                icon: const Icon(Icons.bluetooth_searching_rounded, size: 16),
+                label: const Text('Wi-Fi Kur'),
+              ),
             if (widget.isSuperUser && widget.onToggleDefect != null)
               OutlinedButton.icon(
                 onPressed: widget.onToggleDefect,

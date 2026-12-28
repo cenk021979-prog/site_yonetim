@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isDeviceAssignableToManagedSite,
   isDeviceVisibleToManagedSites,
+  isUnassignedCompanyStockDevice,
 } from '../src/services/site_service.js';
 
 describe('Device Assignment and Visibility Tests', () => {
@@ -139,6 +140,132 @@ describe('Device Assignment and Visibility Tests', () => {
         assigned_door_site_code: 999,
       };
       assert.equal(isDeviceVisibleToManagedSites(unmanagedDevice, managedSiteCodes, managerUser), false);
+    });
+  });
+
+  describe('isUnassignedCompanyStockDevice', () => {
+    it('returns true for free unassigned company stock', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: null,
+          assigned_user_code: null,
+          is_defective: false,
+        }),
+        true,
+      );
+    });
+
+    it('returns true for super_user stock assigned to same super_user', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: 1311,
+          owner_role: 'super_user',
+          owner_user_code: 52702,
+          assigned_user_code: 52702,
+          is_defective: false,
+        }),
+        true,
+      );
+    });
+
+    it('returns true for super_user stock with null assigned_user_code', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: 1311,
+          owner_role: 'super_user',
+          owner_user_code: 52702,
+          assigned_user_code: null,
+          is_defective: false,
+        }),
+        true,
+      );
+    });
+
+    it('returns false for another site manager claimed device', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: 2000,
+          owner_role: 'site_manager',
+          owner_user_code: 20000,
+          assigned_user_code: 20000,
+          is_defective: false,
+        }),
+        false,
+      );
+    });
+
+    it('returns false for super_user owner when assigned_user_code belongs to another user', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: 1311,
+          owner_role: 'super_user',
+          owner_user_code: 52702,
+          assigned_user_code: 99999,
+          is_defective: false,
+        }),
+        false,
+      );
+    });
+
+    it('returns false for devices attached to a site or door', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: 3183983743,
+          owner_user_id: null,
+          assigned_user_code: null,
+          is_defective: false,
+        }),
+        false,
+      );
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_id: 5,
+          owner_user_id: null,
+          assigned_user_code: null,
+          is_defective: false,
+        }),
+        false,
+      );
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: 3183983743,
+          owner_user_id: null,
+          assigned_user_code: null,
+          is_defective: false,
+        }),
+        false,
+      );
+    });
+
+    it('returns false for defective stock', () => {
+      assert.equal(
+        isUnassignedCompanyStockDevice({
+          site_code: null,
+          assigned_door_site_code: null,
+          assigned_door_id: null,
+          owner_user_id: null,
+          assigned_user_code: null,
+          is_defective: true,
+        }),
+        false,
+      );
     });
   });
 });

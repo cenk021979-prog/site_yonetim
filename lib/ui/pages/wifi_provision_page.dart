@@ -104,6 +104,8 @@ class WifiProvisionPage extends StatefulWidget {
     this.title = 'Bluetooth ile Wi-Fi Kurulumu',
     this.accentColor,
     this.surfaceColor,
+    this.initialDeviceUid,
+    this.onAssignDeviceToDoor,
     this.service,
   });
 
@@ -111,6 +113,8 @@ class WifiProvisionPage extends StatefulWidget {
   final String title;
   final Color? accentColor;
   final Color? surfaceColor;
+  final String? initialDeviceUid;
+  final Future<void> Function(String deviceUid)? onAssignDeviceToDoor;
 
   /// Yalnız testler için: BLE servisi. Verilmezse gerçek [BleWifiProvisionService] kullanılır.
   @visibleForTesting
@@ -135,7 +139,21 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
   bool _connectingDevice = false;
   bool _loadingNetworks = false;
   bool _savingWifi = false;
+  bool _claimingDevice = false;
   bool _obscurePassword = true;
+  String? _unclaimedDeviceUid;
+  String? _provisionedDeviceUid;
+
+  String get _normalizedInitialUid =>
+      (widget.initialDeviceUid ?? '').trim().toUpperCase();
+
+  bool _matchesInitialUid(BleProvisionDevice device) {
+    final target = _normalizedInitialUid;
+    if (target.isEmpty) return false;
+    return device.name.toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '').contains(
+          target.replaceAll(RegExp(r'[^0-9A-F]'), ''),
+        );
+  }
 
   @override
   void initState() {
@@ -166,11 +184,21 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       _networks = const <BleWifiNetwork>[];
       _selectedSsid = null;
       _lastResult = null;
+      _unclaimedDeviceUid = null;
+      _provisionedDeviceUid = null;
     });
 
     try {
-      final List<BleProvisionDevice> devices = await _service.scanDevices();
+      final List<BleProvisionDevice> scanned = await _service.scanDevices();
       if (!mounted) return;
+      final List<BleProvisionDevice> devices = List<BleProvisionDevice>.from(scanned);
+      if (_normalizedInitialUid.isNotEmpty) {
+        devices.sort((a, b) {
+          final aMatch = _matchesInitialUid(a) ? 0 : 1;
+          final bMatch = _matchesInitialUid(b) ? 0 : 1;
+          return aMatch.compareTo(bMatch);
+        });
+      }
       setState(() => _devices = devices);
       if (devices.isEmpty) {
         _showMessage(
@@ -197,6 +225,8 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       _networks = const <BleWifiNetwork>[];
       _selectedSsid = null;
       _lastResult = null;
+      _unclaimedDeviceUid = null;
+      _provisionedDeviceUid = null;
     });
 
     try {
@@ -307,7 +337,10 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       return;
     }
 
-    setState(() => _savingWifi = true);
+    setState(() {
+      _savingWifi = true;
+      _unclaimedDeviceUid = null;
+    });
     try {
       final String deviceUid = (_deviceState?.deviceUid ?? '').trim();
       final String? selectedDeviceId = _selectedDevice?.id;
@@ -327,6 +360,12 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       final (Map<String, dynamic>? mqttCredentials, String? mqttError) =
           await authService.getDeviceMqttCredentials(deviceUid: deviceUid);
       if (mqttError != null || mqttCredentials == null) {
+        if (authService.lastDeviceMqttCredentialsErrorCode ==
+            'DEVICE_NOT_CLAIMED') {
+          if (mounted) {
+            setState(() => _unclaimedDeviceUid = deviceUid);
+          }
+        }
         throw BleProvisionException(
           mqttError ?? 'MQTT cihaz kimliği alınamadı.',
         );
@@ -358,6 +397,7 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       setState(() {
         _lastResult = result;
         _deviceState = state;
+        _provisionedDeviceUid = deviceUid;
       });
       HapticFeedback.lightImpact();
       _showMessage(
@@ -371,6 +411,36 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
       if (mounted) {
         setState(() => _savingWifi = false);
       }
+    }
+  }
+
+  Future<void> _claimAndSaveWifi() async {
+    final uid = (_unclaimedDeviceUid ?? '').trim();
+    final authService = widget.authService;
+    if (uid.isEmpty || authService == null || _claimingDevice || _savingWifi) {
+      return;
+    }
+    setState(() => _claimingDevice = true);
+    try {
+      await authService.claimDevice(deviceInput: uid);
+      if (!mounted) return;
+      setState(() {
+        _unclaimedDeviceUid = null;
+        _claimingDevice = false;
+      });
+      HapticFeedback.lightImpact();
+      _showMessage(
+        'Cihaz ($uid) hesabınıza eklendi. Wi-Fi ayarları kaydediliyor...',
+        kind: AppSnackKind.success,
+      );
+      await _saveWifi();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _claimingDevice = false);
+      _showMessage(
+        error is Exception ? error.toString().replaceFirst('Exception: ', '') : 'Cihaz hesabınıza eklenemedi.',
+        kind: AppSnackKind.error,
+      );
     }
   }
 
@@ -489,6 +559,17 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
             ),
           ),
           const SizedBox(height: 12),
+          if (_normalizedInitialUid.isNotEmpty) ...<Widget>[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: StatusChip(
+                label: 'Hedef cihaz: $_normalizedInitialUid',
+                tone: AppTone.info,
+                icon: Icons.track_changes_rounded,
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+          ],
           if (!_service.isSupportedPlatform)
             const Text(
               'Bu ekranı Android veya iPhone cihazdan açın. Masaüstü derlemelerinde BLE provisioning kapalı tutulur.',
@@ -803,7 +884,7 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: _savingWifi ? null : _saveWifi,
+                onPressed: _savingWifi || _claimingDevice ? null : _saveWifi,
                 icon: _savingWifi
                     ? spinner
                     : const Icon(Icons.wifi_password_outlined),
@@ -816,9 +897,67 @@ class _WifiProvisionPageState extends State<WifiProvisionPage> {
               ),
             ),
             // Kayıt sürerken ilerleme: yuvarlak uçlu (tema) belirsiz çizgi; yalnız iş sürerken döner.
-            if (_savingWifi) ...<Widget>[
+            if (_savingWifi || _claimingDevice) ...<Widget>[
               const SizedBox(height: AppSpace.md),
               const LinearProgressIndicator(),
+            ],
+            if (_unclaimedDeviceUid != null && widget.authService != null) ...<Widget>[
+              const SizedBox(height: AppSpace.md),
+              AppCard(
+                key: const ValueKey<String>('wifi_claim_and_continue_card'),
+                tone: AppTone.warning,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      'Bu cihaz ($_unclaimedDeviceUid) şirket envanterinde kayıtlı ancak henüz hesabınıza ekli değil.',
+                      style: th.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: AppSpace.sm),
+                    ElevatedButton.icon(
+                      key: const ValueKey<String>('wifi_claim_and_continue_btn'),
+                      onPressed: _claimingDevice || _savingWifi
+                          ? null
+                          : _claimAndSaveWifi,
+                      icon: const Icon(Icons.add_link_rounded),
+                      label: Text(
+                        _claimingDevice
+                            ? 'Hesaba Ekleniyor...'
+                            : 'Hesabıma Ekle ve Wi-Fi Kaydet',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_provisionedDeviceUid != null &&
+                widget.onAssignDeviceToDoor != null) ...<Widget>[
+              const SizedBox(height: AppSpace.md),
+              AppCard(
+                key: const ValueKey<String>('wifi_next_assign_door_card'),
+                tone: AppTone.success,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      'Wi-Fi kurulumu tamamlandı. Şimdi cihazı ($_provisionedDeviceUid) bir kapıya atayabilirsiniz.',
+                      style: th.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: AppSpace.sm),
+                    ElevatedButton.icon(
+                      key: const ValueKey<String>('wifi_next_assign_door_btn'),
+                      onPressed: () =>
+                          widget.onAssignDeviceToDoor!(_provisionedDeviceUid!),
+                      icon: const Icon(Icons.meeting_room_outlined),
+                      label: const Text(
+                        'Bu Cihazı Kapıya Ata',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ],
         ],

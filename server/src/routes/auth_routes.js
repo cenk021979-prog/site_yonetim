@@ -48,6 +48,7 @@ import { SQL_FIND_PENDING_LOGIN_HASH } from '../services/membership_rules.js';
 import { isPlatformError } from '../modules/errors.js';
 import { verifyCurrentPassword } from '../modules/account_password_guard.js';
 import { resolveAcceptedDocuments } from '../modules/legal_consent_service.js';
+import { foldText } from '../modules/people_common.js';
 
 export const authRouter = express.Router();
 
@@ -740,6 +741,26 @@ const MAX_IDENTIFIER_LENGTH = 254;
 // Girişte karşılaştırılan parola üst sınırı (bcrypt yalnız ilk 72 baytı kullanır; sınırsız girdiyle CPU harcatılmasın).
 const MAX_LOGIN_PASSWORD_LENGTH = 1024;
 
+// Mobil klavye büyük 'İ' (U+0130) / birleşik noktalı 'i\u0307' karakterlerini lower öncesi ASCII 'i' yapar.
+function normalizeLoginIdentifier(raw) {
+  return String(raw ?? '')
+    .trim()
+    .normalize('NFC')
+    .replace(/\u0130/g, 'i')
+    .replace(/i\u0307/gi, 'i')
+    .toLowerCase()
+    .slice(0, MAX_IDENTIFIER_LENGTH);
+}
+
+// Yalnız '@' içermeyen kullanıcı adları için Türkçe karakter katlaması yedek eşleşmesi.
+function foldLoginName(exactIdentifier) {
+  if (!exactIdentifier || exactIdentifier.includes('@')) {
+    return null;
+  }
+  const folded = foldText(exactIdentifier);
+  return folded && folded !== exactIdentifier ? folded : null;
+}
+
 // Tek tip kilit yanıtı: hangi katmanın (hesap/IP/çift) kilitlediği ve hesabın var olup olmadığı yanıttan çıkarılamaz.
 function respondLoginLocked(res, retryAfterSeconds) {
   res.setHeader('Retry-After', String(retryAfterSeconds));
@@ -763,9 +784,9 @@ function respondPinLocked(res, retryAfterSeconds) {
 
 // POST /auth/login
 authRouter.post('/auth/login', loginRateLimiter, async (req, res) => {
-  const identifier = normalizeEmail(
+  const identifier = normalizeLoginIdentifier(
     req.body?.email ?? req.body?.login ?? req.body?.identifier,
-  ).slice(0, MAX_IDENTIFIER_LENGTH);
+  );
   const password = String(req.body?.password || '').trim();
   const role = String(req.body?.role || '').trim();
 
@@ -816,6 +837,37 @@ authRouter.post('/auth/login', loginRateLimiter, async (req, res) => {
     );
 
     let row = result.rows[0];
+    const foldedIdentifier = !row ? foldLoginName(identifier) : null;
+    if (foldedIdentifier) {
+      const foldedRes = await pool.query(
+        `
+        SELECT
+          user_code AS id,
+          full_name,
+          email,
+          login_name,
+          role,
+          is_active,
+          email_verified,
+          approval_status,
+          phone_number,
+          created_at,
+          password_hash,
+          (COALESCE(users.must_change_password, FALSE) OR EXISTS (
+            SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
+          )) AS must_change_password,
+          EXISTS (
+            SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
+          ) AS pin_issued
+        FROM users
+        WHERE LOWER(login_name) = LOWER($1)
+        ORDER BY user_code ASC
+        LIMIT 1
+        `,
+        [foldedIdentifier],
+      );
+      row = foldedRes.rows[0];
+    }
     if (!row) {
       // Bekleyen kayıt (e-posta henüz doğrulanmadı, users satırı yok): doğru parola, eski doğrulanmamış hesapla aynı
       // 403 "doğrulanmadı" yanıtını alır (401 + kilit sayacı yanıltıcı olurdu). Yanlış parola ve hiç kayıt olmayan

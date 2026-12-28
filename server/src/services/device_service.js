@@ -75,6 +75,7 @@ export async function findDeviceByUid(deviceUid) {
         devices.defective_reason,
         devices.owner_user_id,
         owner_u.user_code AS owner_user_code,
+        owner_u.role AS owner_role,
         devices.qr_reader_enabled,
         devices.created_at
       FROM devices

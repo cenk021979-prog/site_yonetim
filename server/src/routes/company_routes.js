@@ -431,7 +431,9 @@ companyRouter.post('/api/company/labeled-devices', async (req, res) => {
     try {
       await syncCompanyDeviceRecord(pool, { deviceUid, hardwareType });
       const preferredUserCode = req.body?.owner_user_code || req.body?.user_code || null;
-      await autoClaimCompanyDevice(pool, deviceUid, preferredUserCode);
+      if (preferredUserCode) {
+        await autoClaimCompanyDevice(pool, deviceUid, preferredUserCode);
+      }
     } catch (dbErr) {
       const errorId = newErrorId();
       console.error(`[company] ${errorId} cihaz DB kaydi basarisiz:`, dbErr);

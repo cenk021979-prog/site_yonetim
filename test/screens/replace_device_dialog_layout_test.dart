@@ -45,15 +45,23 @@ class _FakeAuth extends AuthService {
     {'device_uid': 'ESP32_WROOM_BOS_CIHAZ_3'},
   ];
 
+  bool? lastMarkOldDefective;
+
   @override
   Future<Map<String, dynamic>> replaceDoorDevice({
     required int doorId,
     String? deviceInput,
     int? deviceId,
+    bool? markOldDefective,
+    String? defectiveReason,
   }) async {
     replaced.add(deviceInput ?? '');
+    lastMarkOldDefective = markOldDefective;
     if (failWith != null) throw ApiException(failWith!);
-    return <String, dynamic>{'message': 'Cihaz değiştirildi.'};
+    return <String, dynamic>{
+      'message': 'Cihaz değiştirildi.',
+      'new_device_uid': deviceInput ?? '',
+    };
   }
 }
 

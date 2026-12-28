@@ -5321,13 +5321,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       if (assignResult?.outcome == ClaimDeviceAssignOutcome.assigned) {
         final doorName = assignResult?.assignedDoor?.doorName ?? 'Kapı';
-        _showMessage('Cihaz $doorName kapısına başarıyla atandı.');
         if (assignResult?.site != null) {
           _selectSite(assignResult!.site!);
         }
         _loadSites(force: true);
         _loadDoorControlSites();
         _loadCompanyDevices(force: true);
+        AppSnack.show(
+          context,
+          'Cihaz $doorName kapısına başarıyla atandı.',
+          kind: AppSnackKind.success,
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Wi-Fi Kur',
+            onPressed: () =>
+                unawaited(_openWifiProvision(initialDeviceUid: claimedUid)),
+          ),
+        );
+      } else if (assignResult?.outcome == ClaimDeviceAssignOutcome.setupWifi) {
+        unawaited(_openWifiProvision(initialDeviceUid: claimedUid));
       } else if (assignResult?.outcome == ClaimDeviceAssignOutcome.createDoor) {
         await _openDoorDialog(
           initialDeviceUid: claimedUid,
@@ -5338,6 +5350,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           context,
           'Cihaz ($claimedUid) hesabınıza eklendi.',
           kind: AppSnackKind.success,
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Wi-Fi Kur',
+            onPressed: () =>
+                unawaited(_openWifiProvision(initialDeviceUid: claimedUid)),
+          ),
         );
       }
     }
@@ -5445,10 +5463,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openReplaceDeviceDialog(DoorRecord door) async {
+    String? replacedUid;
     final success = await ReplaceDeviceDialog.show(
       context,
       door: door,
       authService: widget.authService,
+      onReplaced: (uid) => replacedUid = uid,
     );
     if (success == true) {
       if (_selectedSite != null) {
@@ -5456,6 +5476,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await _loadDoorControlSites();
       await _loadCompanyDevices(force: true);
+      if (!mounted) return;
+      final uid = replacedUid;
+      if (uid != null && uid.isNotEmpty) {
+        AppSnack.show(
+          context,
+          'Cihaz ($uid) değiştirildi. Yeni cihazın Wi-Fi kurulumunu yapabilirsiniz.',
+          kind: AppSnackKind.success,
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+            label: 'Wi-Fi Kur',
+            onPressed: () => unawaited(_openWifiProvision(initialDeviceUid: uid)),
+          ),
+        );
+      }
     }
   }
 
@@ -5947,13 +5981,50 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openWifiProvision() async {
+  Future<void> _openWifiProvision({String? initialDeviceUid}) async {
     final provisionedUid = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => WifiProvisionPage(
+        builder: (routeContext) => WifiProvisionPage(
           authService: widget.authService,
           accentColor: widget.authService.session?.role.accentColor,
           surfaceColor: widget.authService.session?.role.surfaceColor,
+          initialDeviceUid: initialDeviceUid,
+          onAssignDeviceToDoor: (uid) async {
+            await _loadCompanyDevices(force: true);
+            await _loadDoorControlSites();
+            await _loadSites(force: true);
+            if (!routeContext.mounted) return;
+            final sites = _sitesPage?.sites ??
+                _doorControlSitesPage?.sites ??
+                const <SiteRecord>[];
+            final assignResult = await ClaimDeviceAssignDialog.show(
+              routeContext,
+              authService: widget.authService,
+              deviceUid: uid,
+              sites: sites,
+              initialSite: _selectedSite ?? _doorControlSite,
+            );
+            if (!mounted) return;
+            if (assignResult?.outcome == ClaimDeviceAssignOutcome.assigned) {
+              if (assignResult?.site != null) {
+                _selectSite(assignResult!.site!);
+              }
+              await _loadSites(force: true);
+              await _loadDoorControlSites();
+              await _loadCompanyDevices(force: true);
+              if (routeContext.mounted) {
+                Navigator.of(routeContext).pop();
+              }
+              _showMessage(
+                'Cihaz ${assignResult?.assignedDoor?.doorName ?? "Kapı"} kapısına başarıyla atandı.',
+              );
+            } else if (assignResult?.outcome ==
+                ClaimDeviceAssignOutcome.createDoor) {
+              if (routeContext.mounted) {
+                Navigator.of(routeContext).pop(uid);
+              }
+            }
+          },
         ),
       ),
     );
@@ -8438,6 +8509,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onRegisterNewDevice: _canAddDevice(session)
               ? _openClaimDeviceFlow
               : null,
+          onSetupDeviceWifi: (device) =>
+              _openWifiProvision(initialDeviceUid: device.deviceUid),
+          onOpenWifiProvision: () => _openWifiProvision(),
           onToggleDefect: _toggleDeviceDefect,
           onReleaseOwnership: _releaseDeviceOwnership,
           onOpenQrRegistration: _openDeviceRegistrationFlow,

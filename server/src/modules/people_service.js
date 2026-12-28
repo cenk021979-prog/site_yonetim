@@ -1613,11 +1613,12 @@ function suggestLoginName(fullName, personId) {
  *  - rol apartment_owner (yönetici / bireysel / süper kullanıcı hesabı ASLA);
  *  - başka siteye ya da role bağlı DEĞİL (yöneticilik, RESIDENT dışı site rolü, başka sitede üyelik / kişi kaydı / sakin göstergesi yok);
  *  - dahili (@ahbu.local) daire hesabı YA DA yönetimin verdiği parola henüz değişmemiş (daire göstergesinde resident_pin_issued veya must_change_password).
- * Dahili hesapta sakin parolasını KENDİSİ belirlemişse (verilmiş-parola işareti yok) yalnız süper kullanıcı sıfırlar (resetApartmentPin kuralı).
+ * Gerçek e-postası olmayan dahili (@ahbu.local) tek-site daire hesaplarında sakin ilk parolasını değiştirmiş olsa bile site yöneticisi ve süper kullanıcı geçici PIN sıfırlayabilir.
  * Gerçek e-postalı ve parolasını kendisi belirlemiş hesap (kendi kaydolan / üye olan) kimse tarafından sıfırlanamaz ("Şifremi unuttum").
  * @returns {null | 'PERSON_ACCOUNT_NOT_MANAGEABLE' | 'PERSON_ACCOUNT_RESET_NEEDS_SUPER'} null: izinli
  */
 export function evaluateManagedAccount(row, { actorIsSuper = false } = {}) {
+  void actorIsSuper;
   if (!row || row.deleted_at) {
     return 'PERSON_ACCOUNT_NOT_MANAGEABLE';
   }
@@ -1631,9 +1632,6 @@ export function evaluateManagedAccount(row, { actorIsSuper = false } = {}) {
   const issued = row.pin_issued === true || row.must_change_password === true;
   if (!internal && !issued) {
     return 'PERSON_ACCOUNT_NOT_MANAGEABLE';
-  }
-  if (!issued && !actorIsSuper) {
-    return 'PERSON_ACCOUNT_RESET_NEEDS_SUPER';
   }
   return null;
 }

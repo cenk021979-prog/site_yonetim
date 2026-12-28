@@ -963,6 +963,8 @@ class AuthService extends ChangeNotifier {
     required int doorId,
     String? deviceInput,
     int? deviceId,
+    bool? markOldDefective,
+    String? defectiveReason,
   }) async {
     final res = await _runAuthorized(
       (token) => api.replaceDoorDevice(
@@ -970,6 +972,8 @@ class AuthService extends ChangeNotifier {
         doorId: doorId,
         deviceInput: deviceInput,
         deviceId: deviceId,
+        markOldDefective: markOldDefective,
+        defectiveReason: defectiveReason,
       ),
     );
     _notifySafely();
@@ -3304,9 +3308,14 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  String? _lastDeviceMqttCredentialsErrorCode;
+  String? get lastDeviceMqttCredentialsErrorCode =>
+      _lastDeviceMqttCredentialsErrorCode;
+
   Future<(Map<String, dynamic>?, String?)> getDeviceMqttCredentials({
     required String deviceUid,
   }) async {
+    _lastDeviceMqttCredentialsErrorCode = null;
     final active = _safeRequireManagementSession();
     if (active == null) {
       return (null, 'Bu islem icin site yonetim yetkisi gerekir.');
@@ -3320,6 +3329,7 @@ class AuthService extends ChangeNotifier {
       );
       return (result, null);
     } on ApiException catch (e) {
+      _lastDeviceMqttCredentialsErrorCode = e.code;
       _handleSessionError(e, usedToken: active.token);
       return (null, e.message);
     } catch (_) {

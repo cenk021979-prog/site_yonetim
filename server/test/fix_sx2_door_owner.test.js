@@ -231,6 +231,74 @@ describe('replaceDoorDevice - UID/QR yolunda owner_user_id users.id olarak yazil
     assert.deepEqual(client.params[index], ['AABBCCDDEEFF', 'esp32_wroom', 7, 48213]);
   });
 
+  it('sirket stogundaki (super_user, site_code=null) cihaz degistirmede atomik devralinir (409 degil)', async () => {
+    const client = fakeClient({
+      device: {
+        id: 40,
+        device_uid: 'FC66FDBBC784',
+        site_code: null,
+        owner_user_id: 1311,
+        owner_user_code: 52702,
+        owner_role: 'super_user',
+        assigned_user_code: 52702,
+        is_defective: false,
+        assigned_door_id: null,
+        assigned_door_site_code: null,
+      },
+    });
+    pool.query = managerOf101;
+    pool.connect = async () => client;
+    const result = await replaceDoorDevice({ doorId: 10, newDeviceInput: 'FC66FDBBC784', authUser: manager });
+    assert.equal(result.newDeviceUid, 'FC66FDBBC784');
+    const claim = claimUpdate(client);
+    assert.ok(claim, 'stok devir UPDATE calismali');
+    assert.deepEqual(claim.params, [7, 48213, 40, 1311]);
+    assert.match(claim.sql, /WHERE id = \$3 AND owner_user_id = \$4 AND site_code IS NULL AND COALESCE\(is_defective, FALSE\) = FALSE/);
+    assert.ok(client.log.includes('COMMIT'));
+  });
+
+  it('markOldDefective=true ise eski cihaz is_defective=TRUE isaretlenir; varsayilan false degistirmez', async () => {
+    const doorWithOld = { id: 10, site_code: 101, door_name: 'Ana', assigned_device_id: 99, site_name: 'S' };
+    const runWith = async (markOldDefective, defectiveReason) => {
+      const client = {
+        sqls: [],
+        params: [],
+        async query(text, params) {
+          const sql = norm(text);
+          client.sqls.push(sql);
+          client.params.push(params);
+          if (/FROM site_doors d JOIN sites s/.test(sql)) return { rowCount: 1, rows: [doorWithOld] };
+          if (/FROM devices LEFT JOIN site_doors assigned_door/.test(sql)) {
+            return { rowCount: 1, rows: [{ id: 6, device_uid: 'D4C771A172E0', site_code: null, owner_user_id: 7, assigned_user_code: 48213, is_defective: false, assigned_door_id: null, assigned_door_site_code: null }] };
+          }
+          if (/SELECT device_uid FROM devices WHERE id = \$1/.test(sql)) return { rowCount: 1, rows: [{ device_uid: 'OLD000000001' }] };
+          return { rowCount: 1, rows: [doorWithOld] };
+        },
+        release() {},
+      };
+      pool.query = managerOf101;
+      pool.connect = async () => client;
+      const result = await replaceDoorDevice({
+        doorId: 10,
+        newDeviceInput: 'D4C771A172E0',
+        authUser: manager,
+        markOldDefective,
+        defectiveReason,
+      });
+      return { client, result };
+    };
+
+    const marked = await runWith(true, 'Röle arızası');
+    assert.equal(marked.result.oldDeviceMarkedDefective, true);
+    const markSql = marked.client.sqls.find((s) => /is_defective = TRUE/.test(s));
+    assert.ok(markSql);
+    assert.deepEqual(marked.client.params[marked.client.sqls.indexOf(markSql)], [99, 'Röle arızası']);
+
+    const unmarked = await runWith(false, null);
+    assert.equal(unmarked.result.oldDeviceMarkedDefective, false);
+    assert.equal(unmarked.client.sqls.some((s) => /is_defective = TRUE/.test(s)), false);
+  });
+
   it('oturum nesnesinde db_id yoksa users.id, user_code uzerinden SELECT ile cozulur', async () => {
     const client = fakeClient({
       usersRow: { id: 7 },

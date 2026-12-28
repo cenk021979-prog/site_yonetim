@@ -174,6 +174,40 @@ void main() {
       expect(result?.outcome, ClaimDeviceAssignOutcome.createDoor);
     });
 
+    testWidgets('"Wi-Fi Kur (BT)" tıklandığında setupWifi sonucu döner',
+        (t) async {
+      final s = _site(1, 'Güneş Sitesi');
+      final auth = _AssignMockAuth(sites: [s], doors: []);
+
+      ClaimDeviceAssignResult? result;
+      await openDialogAt(
+        t,
+        (context) async {
+          result = await ClaimDeviceAssignDialog.show(
+            context,
+            authService: auth,
+            deviceUid: 'GD-C3-NEW999',
+            sites: [s],
+          );
+        },
+        width: 390,
+        height: 844,
+        scale: 1.0,
+        dark: false,
+      );
+
+      await t.pumpAndSettle();
+
+      final wifiBtn =
+          find.byKey(const ValueKey<String>('claim_device_wifi_btn'));
+      expect(wifiBtn, findsOneWidget);
+
+      await t.tap(wifiBtn);
+      await t.pumpAndSettle();
+
+      expect(result?.outcome, ClaimDeviceAssignOutcome.setupWifi);
+    });
+
     testWidgets(
         '"Daha Sonra" tıklandığında dismissed sonucu döner (sadece cihaz ekle bırak)',
         (t) async {

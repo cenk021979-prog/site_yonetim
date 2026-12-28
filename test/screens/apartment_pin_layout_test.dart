@@ -120,12 +120,12 @@ void main() {
       expect(find.text('Bilgileri Gönder'), findsNothing);
     });
 
-    _matrix('sakin kendi şifresini belirlemiş, YÖNETİCİ görünümü: düğme devre dışı + yalnız süper açıklaması', (t, w, h, s, dark) async {
+    _matrix('sakin kendi şifresini belirlemiş dahili hesap, YÖNETİCİ görünümü: düğme etkin + "bir kez gösterilir" notu', (t, w, h, s, dark) async {
       await _pumpCard(t, _apartment(issued: false), width: w, height: h, scale: s, dark: dark, onResetPin: () {});
       expect(find.text('Şifre (PIN): sakin kendisi belirledi'), findsOneWidget);
-      expect(find.text(kApartmentPinNeedsSuper), findsOneWidget);
-      expect(find.text(kApartmentPinOnceNotice), findsNothing);
-      expect(_resetButton(t).onPressed, isNull, reason: 'yönetici sıfırlayamaz (sunucu 409 NEEDS_SUPER)');
+      expect(find.text(kApartmentPinNeedsSuper), findsNothing);
+      expect(find.text(kApartmentPinOnceNotice), findsOneWidget);
+      expect(_resetButton(t).onPressed, isNotNull, reason: 'dahili @ahbu.local hesapta yönetici de sıfırlayabilir');
     });
 
     testWidgets('sakin kendi şifresini belirlemiş, SÜPER kullanıcı: düğme etkin, "bir kez gösterilir" notu', (t) async {

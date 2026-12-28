@@ -4975,7 +4975,10 @@ class AuthApi {
     required int doorId,
     String? deviceInput,
     int? deviceId,
+    bool? markOldDefective,
+    String? defectiveReason,
   }) async {
+    final trimmedReason = defectiveReason?.trim();
     final response = await _authorizedRequest(
       method: 'POST',
       path: '/manager/doors/$doorId/replace-device',
@@ -4984,6 +4987,9 @@ class AuthApi {
         if (deviceInput != null && deviceInput.trim().isNotEmpty)
           'device_input': deviceInput.trim(),
         'device_id': ?deviceId,
+        if (markOldDefective == true) 'mark_old_defective': true,
+        if (trimmedReason != null && trimmedReason.isNotEmpty)
+          'defective_reason': trimmedReason,
       },
     );
     _ensureStatus(response, 200);

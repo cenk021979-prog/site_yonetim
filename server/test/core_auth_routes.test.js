@@ -157,6 +157,60 @@ describe('auth_routes (C1/C8/C12, enumeration, sizinti)', () => {
       assert.equal('password_hash' in body.user, false);
     });
 
+    it('buyuk Turkce İ iceren e-posta ve kullanici adi birlesik nokta olmadan eslesir', async () => {
+      const ilkerUser = { ...baseUser, id: 43, user_code: 43, email: 'ilker@example.com', login_name: 'ilker.caliskan' };
+      const lookedUp = [];
+      poolHandler = async (text, params) => {
+        if (text.includes('LOWER(login_name)')) {
+          const ident = String(params[0]).toLowerCase();
+          lookedUp.push(ident);
+          return ident === ilkerUser.email || ident === ilkerUser.login_name
+            ? { rows: [{ ...ilkerUser }], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+
+      const byEmail = await post('/auth/login', { email: 'İlker@example.com', password: PASSWORD });
+      assert.equal(byEmail.status, 200);
+      const byLogin = await post('/auth/login', { email: 'İlker.caliskan', password: PASSWORD });
+      assert.equal(byLogin.status, 200);
+      const byDecomposed = await post('/auth/login', { email: 'I\u0307lker.caliskan', password: PASSWORD });
+      assert.equal(byDecomposed.status, 200);
+      assert.deepEqual(lookedUp, ['ilker@example.com', 'ilker.caliskan', 'ilker.caliskan']);
+    });
+
+    it('Turkce karakterli kullanici adi yedek login_name sorgusuyla eslesir; e-postada yedek sorgu calismaz', async () => {
+      const turkishUsers = [
+        { ...baseUser, id: 51, user_code: 51, email: 'sertunc.1@ahbu.local', login_name: 'sertunc.keskin' },
+        { ...baseUser, id: 52, user_code: 52, email: 'aydin.2@ahbu.local', login_name: 'aydin' },
+        { ...baseUser, id: 53, user_code: 53, email: 'erdem.3@ahbu.local', login_name: 'erdem.koc' },
+      ];
+      let foldedQueries = 0;
+      poolHandler = async (text, params) => {
+        if (text.includes('LOWER(email) = LOWER($1)')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('WHERE LOWER(login_name) = LOWER($1)')) {
+          foldedQueries += 1;
+          const ident = String(params[0]).toLowerCase();
+          const match = turkishUsers.find((u) => u.login_name === ident);
+          return match ? { rows: [{ ...match }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+
+      for (const typed of ['Sertunç.keskin', 'Aydın', 'Erdem.Koç']) {
+        const res = await post('/auth/login', { email: typed, password: PASSWORD });
+        assert.equal(res.status, 200, typed);
+      }
+      assert.equal(foldedQueries, 3);
+
+      const emailRes = await post('/auth/login', { email: 'sertunç@example.com', password: PASSWORD });
+      assert.equal(emailRes.status, 401);
+      assert.equal(foldedQueries, 3, 'e-posta icin Turkce katlama yedek sorgusu calismamali');
+    });
+
     it('yanlis parola ile var olmayan kullanici AYNI 401 yanitini verir (enumeration yok)', async () => {
       poolHandler = loginHandler;
       const wrong = await post('/auth/login', { email: baseUser.email, password: 'yanlis-parola' });

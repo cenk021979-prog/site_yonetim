@@ -17,15 +17,18 @@ class ReplaceDeviceDialog extends StatefulWidget {
     super.key,
     required this.door,
     required this.authService,
+    this.onReplaced,
   });
 
   final DoorRecord door;
   final AuthService authService;
+  final ValueChanged<String>? onReplaced;
 
   static Future<bool?> show(
     BuildContext context, {
     required DoorRecord door,
     required AuthService authService,
+    ValueChanged<String>? onReplaced,
   }) {
     return showDialog<bool>(
       context: context,
@@ -33,6 +36,7 @@ class ReplaceDeviceDialog extends StatefulWidget {
       builder: (ctx) => ReplaceDeviceDialog(
         door: door,
         authService: authService,
+        onReplaced: onReplaced,
       ),
     );
   }
@@ -46,6 +50,7 @@ class _ReplaceDeviceDialogState extends State<ReplaceDeviceDialog> {
   final _inputController = TextEditingController();
 
   bool _isLoading = false;
+  bool _markOldDefective = true;
   String? _errorMessage;
   List<Map<String, dynamic>> _assignableDevices = [];
   bool _loadingDevices = false;
@@ -116,9 +121,16 @@ class _ReplaceDeviceDialogState extends State<ReplaceDeviceDialog> {
       final res = await widget.authService.replaceDoorDevice(
         doorId: widget.door.id,
         deviceInput: cleanInput,
+        markOldDefective: widget.door.hasDevice ? _markOldDefective : false,
       );
 
       if (!mounted) return;
+
+      final newUid = (res['new_device_uid'] ?? cleanInput)
+          .toString()
+          .trim()
+          .toUpperCase();
+      widget.onReplaced?.call(newUid);
 
       final message = res['message'] as String? ??
           'Cihaz başarıyla değiştirildi. Kapı yetkileri ve ayarları aynen korundu.';
@@ -307,6 +319,28 @@ class _ReplaceDeviceDialogState extends State<ReplaceDeviceDialog> {
                 prefixIcon: Icon(Icons.developer_board_rounded),
               ),
             ),
+
+            // Eski cihazı arızalı olarak işaretleme seçeneği (yalnız kapıda mevcut cihaz varsa)
+            if (door.hasDevice) ...[
+              const SizedBox(height: AppSpace.sm),
+              CheckboxListTile(
+                key: const ValueKey<String>('replace_mark_defective_checkbox'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _markOldDefective,
+                onChanged: _isLoading
+                    ? null
+                    : (val) => setState(() => _markOldDefective = val ?? false),
+                title: Text(
+                  'Eski cihazı arızalı olarak işaretle',
+                  style: th.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  'Şirket envanterinde arızalı listesine alınır.',
+                  style: th.bodySmall?.copyWith(color: p.textSecondary),
+                ),
+              ),
+            ],
 
             // Hata Mesajı
             if (_errorMessage != null) ...[

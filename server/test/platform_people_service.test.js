@@ -1176,10 +1176,10 @@ describe('evaluateManagedAccount: yonetimin sifre / kullanici adi degistirebilec
     assert.equal(evaluateManagedAccount(account({ email: 'ali@example.com', pin_issued: false }), { actorIsSuper: true }), 'PERSON_ACCOUNT_NOT_MANAGEABLE');
   });
 
-  it('dahili hesapta sakin parolasini kendisi belirlediyse (isaret yok) yalniz super kullanici sifirlar (resetApartmentPin kurali)', () => {
+  it('dahili hesapta sakin parolasini kendisi belirlediyse de (isaret yok) site yoneticisi ve super kullanici sifirlayabilir', () => {
     const chosen = account({ pin_issued: false, must_change_password: false });
-    assert.equal(evaluateManagedAccount(chosen), 'PERSON_ACCOUNT_RESET_NEEDS_SUPER');
-    assert.equal(evaluateManagedAccount(chosen, { actorIsSuper: false }), 'PERSON_ACCOUNT_RESET_NEEDS_SUPER');
+    assert.equal(evaluateManagedAccount(chosen), null);
+    assert.equal(evaluateManagedAccount(chosen, { actorIsSuper: false }), null);
     assert.equal(evaluateManagedAccount(chosen, { actorIsSuper: true }), null);
   });
 
@@ -1511,14 +1511,12 @@ describe('provisionPersonAccount and resetPersonPinDirect', () => {
     }
   });
 
-  it('mevcut hesap 409 PERSON_ACCOUNT_RESET_NEEDS_SUPER: sakin parolasini kendisi belirlemis dahili hesabi yonetici DEGISTIREMEZ; super kullanici degistirebilir', async () => {
+  it('mevcut hesap: sakin parolasini kendisi belirlemis dahili (@ahbu.local) hesabi yonetici de super kullanici da sifirlayabilir', async () => {
     const chosen = accountRow({ must_change_password: false, pin_issued: false });
     existingAccountHandlers({ account: chosen });
-    await assert.rejects(
-      () => provisionPersonAccount({ siteCode: SITE, personId: 5, password: 'yeni-gecici-1', actor }),
-      (error) => error.statusCode === 409 && error.code === 'PERSON_ACCOUNT_RESET_NEEDS_SUPER',
-    );
-    assert.equal(has(passwordUpdate), false);
+    const asManager = await provisionPersonAccount({ siteCode: SITE, personId: 5, password: 'yeni-gecici-1', actor });
+    assert.equal(asManager.ok, true);
+    assert.ok(has(passwordUpdate));
 
     handlers.length = 0;
     install();

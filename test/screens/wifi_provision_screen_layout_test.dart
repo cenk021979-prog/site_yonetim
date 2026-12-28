@@ -64,6 +64,34 @@ class _TrackingMqttAuth extends G4MqttAuth {
   }
 }
 
+class _UnclaimedThenClaimedAuth extends G4MqttAuth {
+  bool claimed = false;
+  int claimCalls = 0;
+  String? _lastCode;
+
+  @override
+  String? get lastDeviceMqttCredentialsErrorCode => _lastCode;
+
+  @override
+  Future<(Map<String, dynamic>?, String?)> getDeviceMqttCredentials({
+    required String deviceUid,
+  }) async {
+    if (!claimed) {
+      _lastCode = 'DEVICE_NOT_CLAIMED';
+      return (null, 'Cihaz henuz hesabiniza ekli degil.');
+    }
+    _lastCode = null;
+    return super.getDeviceMqttCredentials(deviceUid: deviceUid);
+  }
+
+  @override
+  Future<Map<String, dynamic>> claimDevice({required String deviceInput}) async {
+    claimCalls++;
+    claimed = true;
+    return <String, dynamic>{'ok': true, 'device': {'device_uid': deviceInput}};
+  }
+}
+
 /// `pumpAt` ile aynı düzenek (ölçü, ölçek, tema, hareket azaltma, 450 ms, çerçeve hatası yok);
 /// farkı: sayfanın kendi Scaffold'u için kaydırma sarmalayıcısı YOK.
 Future<void> _pumpPage(
@@ -705,6 +733,54 @@ void main() {
         find.ancestor(of: find.text('Kurulum Sırası'), matching: find.byType(Opacity)).first,
       );
       expect(opacity.opacity, 1.0);
+      await _dispose(t);
+    });
+
+    testWidgets('DEVICE_NOT_CLAIMED: tek tikla hesaba ekle + Wi-Fi kaydet ve kapiya ata adimi (320x640 x2 koyu/acik)', (t) async {
+      final auth = _UnclaimedThenClaimedAuth();
+      String? assignClickedUid;
+      final service = FakeBleService(
+        devices: _devices,
+        networks: _networks,
+        state: _connectedState,
+      );
+      await _pumpPage(
+        t,
+        WifiProvisionPage(
+          service: service,
+          authService: auth,
+          initialDeviceUid: 'ABCDEF123456',
+          onAssignDeviceToDoor: (uid) async {
+            assignClickedUid = uid;
+          },
+        ),
+        width: 320,
+        height: 640,
+        scale: 2.0,
+        dark: true,
+      );
+      expect(find.textContaining('Hedef cihaz: ABCDEF123456'), findsOneWidget);
+      await _connect(t);
+      await _tapVisible(t, find.text('Wi-Fi Ağlarını Tara'));
+      await t.pump(const Duration(milliseconds: 300));
+      await t.enterText(find.byType(TextField), 'gizli123');
+      await _tapVisible(t, find.text('Wi-Fi Bilgilerini Cihaza Kaydet'));
+      await t.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const ValueKey<String>('wifi_claim_and_continue_card')), findsOneWidget);
+      final claimBtn = find.byKey(const ValueKey<String>('wifi_claim_and_continue_btn'));
+      await _tapVisible(t, claimBtn);
+      await t.pump(const Duration(milliseconds: 300));
+
+      expect(auth.claimCalls, 1);
+      expect(find.byKey(const ValueKey<String>('wifi_claim_and_continue_card')), findsNothing);
+      final assignCard = find.byKey(const ValueKey<String>('wifi_next_assign_door_card'));
+      expect(assignCard, findsOneWidget);
+      ScaffoldMessenger.of(t.element(find.byType(Scaffold).last)).clearSnackBars();
+      await t.pumpAndSettle();
+      await _tapVisible(t, find.byKey(const ValueKey<String>('wifi_next_assign_door_btn')));
+      expect(assignClickedUid, _connectedState.deviceUid);
+      expect(t.takeException(), isNull);
       await _dispose(t);
     });
   });

@@ -185,9 +185,7 @@ class _ApartmentCardState extends State<ApartmentCard> {
     );
     // PIN sunucuda SAKLANMAZ: yalnız "verildi" durumu gösterilir; PIN'in kendisi hiçbir zaman burada yazmaz.
     final pinResettable = hasResident && apartment.residentPinResettable;
-    // Sakin şifresini kendisi belirlemiş: yalnız süper kullanıcı sıfırlayabilir (sunucu yöneticiye 409 verir).
-    final needsSuper =
-        pinResettable && !apartment.residentPinIssued && !widget.isSuperUser;
+    // Dahili (@ahbu.local) daire hesaplarında site yöneticisi ve süper kullanıcı PIN sıfırlayabilir.
     final showPinState =
         hasResident &&
         (apartment.residentPinIssued || apartment.residentPinResettable);
@@ -249,14 +247,10 @@ class _ApartmentCardState extends State<ApartmentCard> {
         ],
         if (pinResettable) ...[
           const SizedBox(height: AppSpace.md),
-          InlineNotice(
+          const InlineNotice(
             tone: AppTone.info,
-            icon: needsSuper
-                ? Icons.lock_person_outlined
-                : Icons.lock_outline_rounded,
-            message: needsSuper
-                ? kApartmentPinNeedsSuper
-                : kApartmentPinOnceNotice,
+            icon: Icons.lock_outline_rounded,
+            message: kApartmentPinOnceNotice,
           ),
         ],
         const SizedBox(height: AppSpace.md),
@@ -266,9 +260,7 @@ class _ApartmentCardState extends State<ApartmentCard> {
           children: [
             if (pinResettable && widget.onResetPin != null)
               OutlinedButton.icon(
-                onPressed: widget.resettingPin || needsSuper
-                    ? null
-                    : widget.onResetPin,
+                onPressed: widget.resettingPin ? null : widget.onResetPin,
                 style: tonalActionStyle(context, tone: AppTone.warning),
                 icon: widget.resettingPin
                     ? const SizedBox(
