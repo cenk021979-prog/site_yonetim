@@ -974,6 +974,9 @@ managerRouter.post('/manager/doors/:id/replace-device', authRequired, requireSit
     if (!(await hasSiteManagementAccess(req.authUser, siteCode))) {
       return res.status(403).json({ error: 'Bu kapiyi yonetme yetkiniz yok.' });
     }
+    if (req.authUser?.role !== 'super_user' && !(await siteHasApprovedStatus(siteCode))) {
+      return res.status(403).json({ error: 'Site sirket tarafindan onaylanmadan cihaz degistiremezsiniz.' });
+    }
 
     const markOldDefective =
       req.body.mark_old_defective === true || req.body.markOldDefective === true;

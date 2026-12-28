@@ -365,6 +365,7 @@ function installDoorDb({ device = null, door = { id: 10, site_code: SITE_A, door
         return ok(device ? [{ ...device }] : []);
       }
       if (/^SELECT device_uid FROM devices WHERE id = \$1/.test(sql)) return ok([{ device_uid: 'ESKICIHAZ001' }]);
+      if (/^SELECT module_code, is_active FROM platform_modules/.test(sql)) return ok([{ module_code: 'door_control', is_active: true }]);
       if (/^UPDATE devices SET owner_user_id/.test(sql)) return { rows: [], rowCount: claimRowCount };
       if (/^INSERT INTO devices/.test(sql)) return ok([{ id: 555, device_uid: 'AABBCCDDEEFF' }]);
       if (/^(UPDATE|INSERT INTO) (devices|site_doors|site_modules)/.test(sql)) return { rows: [], rowCount: 1 };
@@ -384,6 +385,7 @@ function installDoorDb({ device = null, door = { id: 10, site_code: SITE_A, door
     // getManagedSiteCodes
     if (/^SELECT site_code FROM site_manager_sites WHERE manager_user_code = \$1 UNION/.test(sql)) return ok(managed.map((site_code) => ({ site_code })));
     if (/^SELECT approval_status FROM sites WHERE site_code = \$1/.test(sql)) return ok([{ approval_status: 'approved' }]);
+    if (/^UPDATE devices SET local_control_token = \$1 WHERE id = \$2/.test(sql)) return ok([]);
     throw new Error(`SAHTE VERITABANI (pool): tanimsiz SQL: ${sql}`);
   };
   return client;

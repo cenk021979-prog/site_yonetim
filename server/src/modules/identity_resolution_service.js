@@ -20,8 +20,8 @@ import {
   resetAttempts,
   smsCodeTarget,
 } from '../security/attempt_limits.js';
-import { reissueDeviceToken } from '../security/login_device_token.js';
-import { buildLoginAttempt } from '../security/login_guard.js';
+import { reissueDeviceToken, verifyDeviceToken } from '../security/login_device_token.js';
+import { buildLoginAttempt, readLoginDevice } from '../security/login_guard.js';
 import { BCRYPT_COST, getDummyPasswordHash, hashPassword } from '../security/password_hashing.js';
 import { rotateLocalControlTokensForUserAccess } from '../services/device_service.js';
 import { generateNumericCode, mapUserRow, timingSafeEqualStrings } from '../utils/helpers.js';
@@ -154,18 +154,26 @@ export async function findEmailIdentityCandidates(
         AND COALESCE(approval_status, 'approved') = 'approved'
         AND LOWER(COALESCE(email, '')) <> LOWER($1)
         AND (
-          EXISTS (
-            SELECT 1 FROM apartments a
-            WHERE a.resident_user_code = users.user_code
-              AND a.resident_email IS NOT NULL
-              AND LOWER(a.resident_email) = LOWER($1)
+          (
+            role = 'apartment_owner'
+            AND LOWER(COALESCE(email, '')) LIKE '%@ahbu.local'
+            AND EXISTS (
+              SELECT 1 FROM apartments a
+              WHERE a.resident_user_code = users.user_code
+                AND a.resident_email IS NOT NULL
+                AND LOWER(a.resident_email) = LOWER($1)
+            )
           )
-          OR EXISTS (
-            SELECT 1 FROM site_people sp
-            WHERE sp.user_code = users.user_code
-              AND sp.is_active = TRUE
-              AND sp.email IS NOT NULL
-              AND LOWER(sp.email) = LOWER($1)
+          OR (
+            role = 'apartment_owner'
+            AND LOWER(COALESCE(email, '')) LIKE '%@ahbu.local'
+            AND EXISTS (
+              SELECT 1 FROM site_people sp
+              WHERE sp.user_code = users.user_code
+                AND sp.is_active = TRUE
+                AND sp.email IS NOT NULL
+                AND LOWER(sp.email) = LOWER($1)
+            )
           )
         )
       ORDER BY user_code${lockForUpdate ? ' FOR UPDATE OF users' : ''}
@@ -234,12 +242,19 @@ export async function findPhoneIdentityCandidates(phone, db = pool) {
         AND (u.email_verified = TRUE OR LOWER(COALESCE(u.email, '')) LIKE '%@ahbu.local')
         AND (
           RIGHT(regexp_replace(COALESCE(u.phone_number, ''), '\\D', '', 'g'), 10) = $1
-          OR EXISTS (
-            SELECT 1 FROM site_people sp
-            WHERE sp.user_code = u.user_code
-              AND sp.is_active = TRUE
-              AND sp.phone IS NOT NULL
-              AND RIGHT(regexp_replace(sp.phone, '\\D', '', 'g'), 10) = $1
+          OR (
+            u.role = 'apartment_owner'
+            AND (
+              LOWER(COALESCE(u.email, '')) LIKE '%@ahbu.local'
+              OR NULLIF(TRIM(COALESCE(u.phone_number, '')), '') IS NULL
+            )
+            AND EXISTS (
+              SELECT 1 FROM site_people sp
+              WHERE sp.user_code = u.user_code
+                AND sp.is_active = TRUE
+                AND sp.phone IS NOT NULL
+                AND RIGHT(regexp_replace(sp.phone, '\\D', '', 'g'), 10) = $1
+            )
           )
         )
       ORDER BY u.user_code ASC
@@ -326,7 +341,7 @@ export async function claimSingleStrongCandidate(
     await client.query(
       `
         UPDATE site_people sp
-        SET user_code = $1, email = NULL, updated_at = NOW()
+        SET user_code = $1, full_name = NULL, phone = NULL, email = NULL, updated_at = NOW()
         WHERE sp.user_code IS NULL
           AND sp.is_active = TRUE
           AND sp.email IS NOT NULL
@@ -559,7 +574,7 @@ export async function requestIdentityClaimSmsCode(
 
 async function resolveChallengeCredentialsCandidate(
   db,
-  { challenge, identifier, password, rawDeviceToken = null },
+  { challenge, identifier, password, rawDeviceToken = null, req = null },
 ) {
   const cleanIdentifier = String(identifier ?? '').trim().toLowerCase();
   const cleanPassword = String(password ?? '').trim();
@@ -570,21 +585,6 @@ async function resolveChallengeCredentialsCandidate(
   const allowedCodes = parseCandidateRecords(challenge.candidate_user_codes)
     .map((c) => Number(c.user_code))
     .filter((n) => n > 0);
-
-  const attempt = buildLoginAttempt({
-    identifier: cleanIdentifier,
-    rawDeviceToken,
-    sourceKey: 'identity_claim',
-  });
-  const guardState = loginGuard.check(attempt);
-  if (guardState.locked) {
-    throw new PlatformError(
-      429,
-      'LOGIN_LOCKED',
-      'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
-      { retry_after_seconds: guardState.retryAfterSeconds },
-    );
-  }
 
   const userRes = await db.query(
     `
@@ -600,11 +600,15 @@ async function resolveChallengeCredentialsCandidate(
         AND (
           LOWER(email) = LOWER($1)
           OR LOWER(login_name) = LOWER($1)
-          OR EXISTS (
-            SELECT 1 FROM apartments a
-            WHERE a.resident_user_code = users.user_code
-              AND a.resident_email IS NOT NULL
-              AND LOWER(a.resident_email) = LOWER($1)
+          OR (
+            role = 'apartment_owner'
+            AND LOWER(COALESCE(email, '')) LIKE '%@ahbu.local'
+            AND EXISTS (
+              SELECT 1 FROM apartments a
+              WHERE a.resident_user_code = users.user_code
+                AND a.resident_email IS NOT NULL
+                AND LOWER(a.resident_email) = LOWER($1)
+            )
           )
         )
       ORDER BY (LOWER(login_name) = LOWER($1) OR LOWER(email) = LOWER($1)) DESC, user_code ASC
@@ -618,18 +622,38 @@ async function resolveChallengeCredentialsCandidate(
     candidateCode !== null &&
     (challenge.challenge_kind !== 'oauth_ambiguous' || allowedCodes.includes(candidateCode));
 
+  const device = rawDeviceToken ? verifyDeviceToken(rawDeviceToken) : (req ? readLoginDevice(req) : null);
+  const attempt = buildLoginAttempt({
+    req,
+    identifier: cleanIdentifier,
+    userCode: inScope ? candidateCode : undefined,
+    device,
+    passwordHash: inScope ? candidate?.password_hash : undefined,
+  });
+  const reservation = loginGuard.reserve(attempt);
+  if (reservation.blocked) {
+    throw new PlatformError(
+      429,
+      'LOGIN_LOCKED',
+      'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
+      { retry_after_seconds: reservation.retryAfterSeconds },
+    );
+  }
+
+  let pinClaim = null;
   if (inScope && candidate.pin_issued) {
-    const pinLock = await peekAttemptLock(
+    pinClaim = await registerAttemptFailure(
       ATTEMPT_POLICIES.apartmentPin,
       apartmentPinTarget(candidateCode, candidate.password_hash),
       db,
     );
-    if (pinLock.locked) {
+    if (pinClaim.blocked) {
+      loginGuard.commitFailure(reservation);
       throw new PlatformError(
         423,
         'PIN_LOCKED',
         'Bu hesap için çok fazla hatalı PIN denemesi yapıldı. Lütfen yönetiminizden PIN yenilemesi isteyin.',
-        { retry_after_seconds: pinLock.retryAfterSeconds },
+        { retry_after_seconds: pinClaim.retryAfterSeconds },
       );
     }
   }
@@ -638,25 +662,27 @@ async function resolveChallengeCredentialsCandidate(
   const valid = await bcrypt.compare(cleanPassword, hashToCheck);
 
   if (!inScope || !valid) {
-    loginGuard.recordFailure(attempt);
-    if (inScope && candidate.pin_issued) {
-      const fail = await registerAttemptFailure(
-        ATTEMPT_POLICIES.apartmentPin,
-        apartmentPinTarget(candidateCode, candidate.password_hash),
-        db,
+    const failure = loginGuard.commitFailure(reservation);
+    if (pinClaim?.locked) {
+      throw new PlatformError(
+        423,
+        'PIN_LOCKED',
+        'Bu hesap için çok fazla hatalı PIN denemesi yapıldı.',
+        { retry_after_seconds: pinClaim.retryAfterSeconds },
       );
-      if (fail.locked) {
-        throw new PlatformError(
-          423,
-          'PIN_LOCKED',
-          'Bu hesap için çok fazla hatalı PIN denemesi yapıldı.',
-          { retry_after_seconds: fail.retryAfterSeconds },
-        );
-      }
+    }
+    if (failure.locked) {
+      throw new PlatformError(
+        429,
+        'LOGIN_LOCKED',
+        'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
+        { retry_after_seconds: failure.retryAfterSeconds },
+      );
     }
     throw new PlatformError(401, 'INVALID_CREDENTIALS', 'Kullanıcı adı veya şifre/PIN hatalı.');
   }
 
+  loginGuard.recordSuccess(attempt, reservation);
   clearAccountLocks({
     email: candidate.email,
     loginName: candidate.login_name,
@@ -688,20 +714,25 @@ async function resolveChallengeSmsCandidate(db, { challenge, phone, code, candid
 
   const codeRes = await db.query(
     `
-      SELECT id, code_hash, attempts
-      FROM sms_login_codes
-      WHERE phone = $1 AND consumed_at IS NULL AND expires_at > NOW() AND attempts < $2
-      ORDER BY created_at DESC
-      LIMIT 1
+      UPDATE sms_login_codes
+      SET attempts = attempts + 1
+      WHERE id = (
+        SELECT id
+        FROM sms_login_codes
+        WHERE phone = $1 AND consumed_at IS NULL AND expires_at > NOW() AND attempts < $2
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
+      RETURNING id, code_hash, attempts
     `,
     [normalizedE164, SMS_MAX_ATTEMPTS],
   );
   const smsRow = codeRes.rows?.[0];
   const expectedHash = hashClaimSmsCode(challenge.id, last10, cleanCode);
-  if (!smsRow || !timingSafeEqualStrings(smsRow.code_hash, expectedHash)) {
-    if (smsRow) {
-      await db.query(`UPDATE sms_login_codes SET attempts = attempts + 1 WHERE id = $1`, [smsRow.id]);
-    }
+  if (!smsRow) {
+    throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
+  }
+  if (!timingSafeEqualStrings(smsRow.code_hash, expectedHash)) {
     const fail = await registerAttemptFailure(ATTEMPT_POLICIES.smsCode, smsTarget, db);
     if (fail.locked) {
       throw codeLockedError('sms', fail.retryAfterSeconds);
@@ -709,7 +740,13 @@ async function resolveChallengeSmsCandidate(db, { challenge, phone, code, candid
     throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
   }
 
-  await db.query(`UPDATE sms_login_codes SET consumed_at = NOW() WHERE id = $1`, [smsRow.id]);
+  const consumedRes = await db.query(
+    `UPDATE sms_login_codes SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL RETURNING id`,
+    [smsRow.id],
+  );
+  if ((consumedRes.rowCount ?? 0) === 0) {
+    throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
+  }
   await resetAttempts(ATTEMPT_POLICIES.smsCode, smsTarget, db);
 
   const phoneCandidates = await findPhoneIdentityCandidates(last10, db);
@@ -771,6 +808,7 @@ export async function verifyIdentityClaimChallenge(
     code,
     candidateRef,
     rawDeviceToken = null,
+    req = null,
   },
   deps = {},
 ) {
@@ -849,6 +887,7 @@ export async function verifyIdentityClaimChallenge(
       identifier,
       password,
       rawDeviceToken,
+      req,
     });
   }
 
@@ -889,6 +928,7 @@ export async function verifyIdentityClaimChallenge(
       [lockedChallenge.id, targetUserCode],
     );
 
+    let passwordRotated = false;
     if (
       (lockedChallenge.provider === 'google' || lockedChallenge.provider === 'apple') &&
       lockedChallenge.provider_sub
@@ -904,11 +944,12 @@ export async function verifyIdentityClaimChallenge(
         );
       } else {
         await client.query(
-          `UPDATE user_oauth_identities SET last_login_at = NOW() WHERE provider = $1 AND provider_sub = $2`,
-          [lockedChallenge.provider, lockedChallenge.provider_sub],
+          `UPDATE user_oauth_identities SET user_code = $1, email = COALESCE($2, email), last_login_at = NOW() WHERE provider = $3 AND provider_sub = $4`,
+          [targetUserCode, lockedChallenge.verified_email, lockedChallenge.provider, lockedChallenge.provider_sub],
         );
       }
 
+      const prevHash = lockedUser.password_hash;
       if (lockedChallenge.verified_email && !isApplePrivateRelayEmail(lockedChallenge.verified_email)) {
         lockedUser._matchedVia = 'challenge_verified_claim';
         await claimSingleStrongCandidate(client, {
@@ -919,6 +960,22 @@ export async function verifyIdentityClaimChallenge(
           fullName: lockedChallenge.full_name,
           clearTemporaryPin: true,
         });
+        if (lockedUser.password_hash && lockedUser.password_hash !== prevHash) {
+          passwordRotated = true;
+        }
+      }
+      if (!passwordRotated && lockedUser.must_change_password === true) {
+        const rotatedHash = await bcrypt.hash(crypto.randomBytes(24).toString('base64url'), BCRYPT_COST);
+        const rotated = await client.query(
+          `UPDATE users SET password_hash = $2, must_change_password = FALSE, email_verified = TRUE, updated_at = NOW() WHERE user_code = $1 AND deleted_at IS NULL RETURNING password_hash`,
+          [targetUserCode, rotatedHash],
+        );
+        if (rotated.rows?.[0]) {
+          lockedUser.password_hash = rotated.rows[0].password_hash;
+          lockedUser.must_change_password = false;
+          lockedUser.email_verified = true;
+          passwordRotated = true;
+        }
       }
     } else if (lockedChallenge.challenge_kind === 'sms_account_select') {
       await recordAudit(
@@ -936,13 +993,15 @@ export async function verifyIdentityClaimChallenge(
 
     await client.query('COMMIT');
 
-    try {
-      await db.query(
-        'UPDATE apartments SET resident_pin_issued = FALSE, resident_pin_code = NULL WHERE resident_user_code = $1 AND (resident_pin_issued OR resident_pin_code IS NOT NULL)',
-        [targetUserCode],
-      );
-    } catch (_) {
-      // Yalnız istemci ipucudur.
+    if (passwordRotated) {
+      try {
+        await db.query(
+          'UPDATE apartments SET resident_pin_issued = FALSE, resident_pin_code = NULL WHERE resident_user_code = $1 AND (resident_pin_issued OR resident_pin_code IS NOT NULL)',
+          [targetUserCode],
+        );
+      } catch (_) {
+        // Yalnız istemci ipucudur.
+      }
     }
 
     const token = signAccessToken(lockedUser, { passwordHash: lockedUser.password_hash });
@@ -990,6 +1049,7 @@ export async function claimExistingAccountForSession(
     phone = null,
     code = null,
     rawDeviceToken = null,
+    req = null,
   } = {},
   deps = {},
 ) {
@@ -1023,20 +1083,6 @@ export async function claimExistingAccountForSession(
     if (!cleanId || !cleanPwd) {
       throw new PlatformError(400, 'CREDENTIALS_REQUIRED', 'Kullanıcı adı ve şifre/PIN gereklidir.');
     }
-    const loginAttempt = buildLoginAttempt({
-      identifier: cleanId,
-      rawDeviceToken,
-      sourceKey: 'identity_claim_authenticated',
-    });
-    const guardState = loginGuard.check(loginAttempt);
-    if (guardState.locked) {
-      throw new PlatformError(
-        429,
-        'LOGIN_LOCKED',
-        'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
-        { retry_after_seconds: guardState.retryAfterSeconds },
-      );
-    }
     const candRes = await db.query(
       `
         SELECT ${DEFAULT_USER_SELECT},
@@ -1049,7 +1095,11 @@ export async function claimExistingAccountForSession(
           AND (
             LOWER(login_name) = LOWER($1)
             OR LOWER(email) = LOWER($1)
-            OR EXISTS (SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_email IS NOT NULL AND LOWER(a.resident_email) = LOWER($1))
+            OR (
+              role = 'apartment_owner'
+              AND LOWER(COALESCE(email, '')) LIKE '%@ahbu.local'
+              AND EXISTS (SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_email IS NOT NULL AND LOWER(a.resident_email) = LOWER($1))
+            )
           )
         ORDER BY (LOWER(login_name) = LOWER($1) OR LOWER(email) = LOWER($1)) DESC, user_code ASC
         LIMIT 1
@@ -1058,31 +1108,57 @@ export async function claimExistingAccountForSession(
     );
     const cand = candRes.rows?.[0];
     const candCode = asUserCode(cand);
+    const device = rawDeviceToken ? verifyDeviceToken(rawDeviceToken) : (req ? readLoginDevice(req) : null);
+    const loginAttempt = buildLoginAttempt({
+      req,
+      identifier: cleanId,
+      userCode: candCode ?? undefined,
+      device,
+      passwordHash: cand?.password_hash,
+    });
+    const reservation = loginGuard.reserve(loginAttempt);
+    if (reservation.blocked) {
+      throw new PlatformError(
+        429,
+        'LOGIN_LOCKED',
+        'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
+        { retry_after_seconds: reservation.retryAfterSeconds },
+      );
+    }
+    let pinClaim = null;
     if (cand && cand.pin_issued) {
-      const pinLock = await peekAttemptLock(
+      pinClaim = await registerAttemptFailure(
         ATTEMPT_POLICIES.apartmentPin,
         apartmentPinTarget(candCode, cand.password_hash),
         db,
       );
-      if (pinLock.locked) {
+      if (pinClaim.blocked) {
+        loginGuard.commitFailure(reservation);
         throw new PlatformError(423, 'PIN_LOCKED', 'PIN deneme hakkı kilitlendi.', {
-          retry_after_seconds: pinLock.retryAfterSeconds,
+          retry_after_seconds: pinClaim.retryAfterSeconds,
         });
       }
     }
     const hashToVerify = cand?.password_hash ? String(cand.password_hash) : await getDummyPasswordHash();
     const ok = await bcrypt.compare(cleanPwd, hashToVerify);
     if (!cand || !ok) {
-      loginGuard.recordFailure(loginAttempt);
-      if (cand && cand.pin_issued) {
-        await registerAttemptFailure(
-          ATTEMPT_POLICIES.apartmentPin,
-          apartmentPinTarget(candCode, cand.password_hash),
-          db,
+      const failure = loginGuard.commitFailure(reservation);
+      if (pinClaim?.locked) {
+        throw new PlatformError(423, 'PIN_LOCKED', 'PIN deneme hakkı kilitlendi.', {
+          retry_after_seconds: pinClaim.retryAfterSeconds,
+        });
+      }
+      if (failure.locked) {
+        throw new PlatformError(
+          429,
+          'LOGIN_LOCKED',
+          'Çok fazla hatalı deneme yapıldı. Lütfen biraz sonra tekrar deneyin.',
+          { retry_after_seconds: failure.retryAfterSeconds },
         );
       }
       throw new PlatformError(401, 'INVALID_CREDENTIALS', 'Kullanıcı adı veya şifre/PIN hatalı.');
     }
+    loginGuard.recordSuccess(loginAttempt, reservation);
     if (cand.pin_issued) {
       await resetAttempts(ATTEMPT_POLICIES.apartmentPin, apartmentPinTarget(candCode, cand.password_hash), db);
     }
@@ -1121,12 +1197,21 @@ export async function claimExistingAccountForSession(
     );
     const smsRow = smsRes.rows?.[0];
     const codeHash = hashStandardSmsCode(normalizedE164, cleanCode);
-    if (!smsRow || !timingSafeEqualStrings(smsRow.code_hash, codeHash)) {
+    if (!smsRow) {
+      throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
+    }
+    if (!timingSafeEqualStrings(smsRow.code_hash, codeHash)) {
       const fail = await registerAttemptFailure(ATTEMPT_POLICIES.smsCode, smsTarget, db);
       if (fail.locked) throw codeLockedError('sms', fail.retryAfterSeconds);
       throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
     }
-    await db.query(`UPDATE sms_login_codes SET consumed_at = NOW() WHERE id = $1`, [smsRow.id]);
+    const consumedRes = await db.query(
+      `UPDATE sms_login_codes SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL RETURNING id`,
+      [smsRow.id],
+    );
+    if ((consumedRes.rowCount ?? 0) === 0) {
+      throw new PlatformError(401, 'INVALID_SMS_CODE', 'Doğrulama kodu geçersiz veya süresi dolmuş.');
+    }
     await resetAttempts(ATTEMPT_POLICIES.smsCode, smsTarget, db);
 
     const candidates = (await findPhoneIdentityCandidates(last10, db)).filter(
@@ -1339,6 +1424,7 @@ export async function claimExistingAccountForSession(
     const sourceRealEmail = realVerifiedEmail(lockedSource.email, lockedSource.email_verified);
     const sourcePhone10 = normalizePhoneLast10(lockedSource.phone_number);
 
+    let passwordRotated = false;
     // Hedef hesap @ahbu.local ise ve kaynakta gerçek doğrulanmış e-posta varsa güvenli biçimde yükselt.
     if (isInternalEmail(lockedTarget.email) && sourceRealEmail) {
       const taken = await client.query(
@@ -1363,6 +1449,7 @@ export async function claimExistingAccountForSession(
             [sourceRealEmail, newHash, sourcePhone10 ? formatTrE164FromLast10(sourcePhone10) : null, resolvedTargetCode],
           );
           lockedTarget.password_hash = newHash;
+          passwordRotated = true;
         } else {
           await client.query(
             `
@@ -1392,21 +1479,20 @@ export async function claimExistingAccountForSession(
       lockedTarget.phone_number = formatTrE164FromLast10(sourcePhone10);
     }
 
-    // Hedef hesapta geçici daire PIN'i vardıysa ve OAuth bağı kurulduysa PIN'i temizle.
+    // Hedef hesapta geçici daire PIN'i vardıysa ve OAuth bağı kurulduysa şifreyi döndür; apartments satırı COMMIT sonrası temizlenir (kilit sırası: apartments -> users).
     const oauthLinkCheck = await client.query(
       `SELECT 1 FROM user_oauth_identities WHERE user_code = $1 LIMIT 1`,
       [resolvedTargetCode],
     );
-    if ((oauthLinkCheck.rowCount ?? 0) > 0 && (lockedTarget.pin_issued || lockedTarget.must_change_password)) {
+    if ((oauthLinkCheck.rowCount ?? 0) > 0 && !passwordRotated && (lockedTarget.pin_issued || lockedTarget.must_change_password)) {
+      const rotatedHash = await hashPassword(crypto.randomBytes(24).toString('base64url'));
       await client.query(
-        `UPDATE apartments SET resident_pin_issued = FALSE, resident_pin_code = NULL WHERE resident_user_code = $1`,
-        [resolvedTargetCode],
+        `UPDATE users SET password_hash = $2, must_change_password = FALSE, updated_at = NOW() WHERE user_code = $1 AND deleted_at IS NULL`,
+        [resolvedTargetCode, rotatedHash],
       );
-      await client.query(
-        `UPDATE users SET must_change_password = FALSE, updated_at = NOW() WHERE user_code = $1 AND deleted_at IS NULL`,
-        [resolvedTargetCode],
-      );
+      lockedTarget.password_hash = rotatedHash;
       lockedTarget.must_change_password = false;
+      passwordRotated = true;
     }
 
     await recordAudit(
@@ -1427,13 +1513,15 @@ export async function claimExistingAccountForSession(
 
     await client.query('COMMIT');
 
-    try {
-      await db.query(
-        'UPDATE apartments SET resident_pin_issued = FALSE, resident_pin_code = NULL WHERE resident_user_code = $1 AND (resident_pin_issued OR resident_pin_code IS NOT NULL)',
-        [resolvedTargetCode],
-      );
-    } catch (_) {
-      // Yalnız istemci ipucudur.
+    if (passwordRotated) {
+      try {
+        await db.query(
+          'UPDATE apartments SET resident_pin_issued = FALSE, resident_pin_code = NULL WHERE resident_user_code = $1 AND (resident_pin_issued OR resident_pin_code IS NOT NULL)',
+          [resolvedTargetCode],
+        );
+      } catch (_) {
+        // Yalnız istemci ipucudur.
+      }
     }
 
     await rotateLocalControlTokensForUserAccess(resolvedTargetCode).catch(() => {});

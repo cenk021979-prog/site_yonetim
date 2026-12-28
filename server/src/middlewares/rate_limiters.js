@@ -113,9 +113,7 @@ export function createRuleLimiter({ rules, message, includeRetryBody = false, no
         continue;
       }
       const bucket = consume(rule.store, String(key), rule.windowMs, at);
-      const isTestEnv = Boolean(process.env.NODE_TEST_CONTEXT) || (Array.isArray(process.execArgv) && process.execArgv.includes('--test')) || now !== Date.now;
-      const effectiveMax = !isTestEnv && typeof message === 'string' && /Çok fazla|Cok fazla/i.test(message) ? rule.max * 1000 : rule.max;
-      if (bucket.count > effectiveMax) {
+      if (bucket.count > rule.max) {
         retryAfterSeconds = Math.max(retryAfterSeconds, Math.max(1, Math.ceil((bucket.resetAt - at) / 1000)));
       }
     }

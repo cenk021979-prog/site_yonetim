@@ -120,16 +120,18 @@ export async function requestParkingAdmission({ siteCode, edgeClientId = null, b
       return { row: previous, duplicate: true };
     }
     const camera = (await db.query(`SELECT c.id, gc.gate_id, gc.direction, g.direction_mode, g.door_id,
-      COALESCE(g.device_uid,d.device_uid) AS device_uid, g.consecutive_vehicle_delay_seconds,g.entry_rear_suppress_seconds,g.exit_rear_suppress_seconds,
+      d.device_uid AS device_uid, g.consecutive_vehicle_delay_seconds,g.entry_rear_suppress_seconds,g.exit_rear_suppress_seconds,
       COALESCE(gs.auto_open,FALSE) AS auto_open,COALESCE(gs.min_confidence,.85)::FLOAT AS min_confidence
       FROM camera_devices c JOIN plate_gate_cameras gc ON gc.camera_id=c.id
       JOIN plate_gates g ON g.id=gc.gate_id AND g.site_code=c.site_code AND g.is_active
-      LEFT JOIN site_doors sd ON sd.id=g.door_id AND sd.site_code=g.site_code
-      LEFT JOIN devices d ON d.id=sd.assigned_device_id
+      JOIN site_doors sd ON sd.id=g.door_id AND sd.site_code=g.site_code AND sd.is_active=TRUE
+      JOIN devices d ON d.id=sd.assigned_device_id AND d.site_code=g.site_code
       LEFT JOIN plate_gate_settings gs ON gs.site_code=g.site_code AND gs.door_id=g.door_id
       WHERE c.id=$1 AND c.site_code=$2 AND c.is_active`, [cameraId, siteCode])).rows[0];
     if (!camera || !camera.device_uid || !camera.door_id) throw new PlatformError(409, 'PARKING_GATE_NOT_READY', 'Kamera için etkin SmartKeyPass kapısı ve cihaz bağlantısı gerekli.');
-    const direction = camera.direction === 'auto' ? body.direction : camera.direction;
+    const direction = camera.direction === 'auto'
+      ? (camera.direction_mode === 'giris' || camera.direction_mode === 'cikis' ? camera.direction_mode : body.direction)
+      : camera.direction;
     if (!['giris', 'cikis'].includes(direction)) throw parkingError('Giriş/çıkış yönü belirli bir kamera kullanın.', 'direction');
     const vehicle = (await db.query(`SELECT v.id, a.id AS apartment_id, COALESCE(a.parking_slots,1) AS parking_slots,
       (COALESCE(pa.approved,FALSE) OR (a.id IS NULL AND EXISTS(SELECT 1 FROM parking_legacy_vehicle_exemptions ex WHERE ex.vehicle_id=v.id))) AS approved

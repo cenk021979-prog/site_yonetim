@@ -1575,7 +1575,7 @@ export async function approveJoinRequest({
     await client.query(
       `
         UPDATE site_people
-        SET user_code = $1, email = NULL, updated_at = NOW()
+        SET user_code = $1, full_name = NULL, phone = NULL, email = NULL, updated_at = NOW()
         WHERE id = (
           SELECT sp.id
           FROM site_people sp

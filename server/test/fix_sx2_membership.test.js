@@ -556,12 +556,12 @@ describe('provisionApartmentResident: mevcut sakin duzenlemede sifre bos olabili
     assert.ok(has(clientLog, /^COMMIT/));
   });
 
-  it('mevcut GERCEK (e-postayla kayitli uyelik) sakin: e-posta/giris adi EZILMEZ; yalniz daire satiri guncellenir', async () => {
+  it('mevcut GERCEK (e-postayla kayitli uyelik) sakin: e-posta/giris adi ve apartments.resident_email EZILMEZ; yalniz is_active guncellenir', async () => {
     const { clientLog } = setup({ resident: 20000, userEmail: 'ali@example.com' });
     await provisionApartmentResident(input);
     assert.equal(has(clientLog, /^UPDATE users/), false, 'gercek kullanicinin users satiri degismemeli');
-    const aptUpdate = find(clientLog, /^UPDATE apartments SET resident_email/);
-    assert.ok(aptUpdate);
+    assert.equal(has(clientLog, /^UPDATE apartments SET resident_email/), false, 'gercek kullanicinin resident_email alani ezilmemeli');
+    assert.ok(find(clientLog, /^UPDATE apartments SET is_active/));
     assert.ok(has(clientLog, /^COMMIT/));
   });
 });

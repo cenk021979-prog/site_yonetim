@@ -329,6 +329,20 @@ export async function affectedSiteCodesForUser(userCode) {
       SELECT site_code
       FROM apartments
       WHERE resident_user_code = $1
+      UNION
+      SELECT a.site_code
+      FROM apartment_memberships am
+      INNER JOIN apartments a ON a.id = am.apartment_id
+      WHERE am.user_code = $1
+      UNION
+      SELECT site_code
+      FROM site_memberships
+      WHERE user_code = $1
+      UNION
+      SELECT sd.site_code
+      FROM door_access_overrides dao
+      INNER JOIN site_doors sd ON sd.id = dao.door_id
+      WHERE dao.user_code = $1
     `,
     [Number(userCode)],
   );

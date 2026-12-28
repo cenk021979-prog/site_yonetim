@@ -70,6 +70,24 @@ describe('createRuleLimiter', () => {
     assert.equal(hit(limiter, { ip: '1.1.1.1' }).blocked, false);
   });
 
+  it('K3: "Çok fazla" mesaji ve varsayilan Date.now ile uretim modunda limit 1000x carpilmaz', () => {
+    const saved = process.env.NODE_TEST_CONTEXT;
+    delete process.env.NODE_TEST_CONTEXT;
+    const origExec = process.execArgv;
+    try {
+      const limiter = createRuleLimiter({
+        rules: [{ windowMs: 60_000, max: 2, key: (req) => `ip:${req.ip}` }],
+        message: 'Çok fazla deneme. Biraz sonra tekrar deneyin.',
+      });
+      assert.equal(hit(limiter, { ip: '9.9.9.9' }).blocked, false);
+      assert.equal(hit(limiter, { ip: '9.9.9.9' }).blocked, false);
+      assert.equal(hit(limiter, { ip: '9.9.9.9' }).blocked, true);
+    } finally {
+      if (saved !== undefined) process.env.NODE_TEST_CONTEXT = saved;
+      process.execArgv = origExec;
+    }
+  });
+
   it('birden fazla kural: herhangi biri asilirsa engellenir; key null olan kural atlanir', () => {
     const limiter = createRuleLimiter({
       rules: [

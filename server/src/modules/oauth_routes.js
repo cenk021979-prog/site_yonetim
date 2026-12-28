@@ -122,6 +122,7 @@ oauthRouter.post('/auth/identity/claim/verify', oauthVerifyLimiter, handler(
       code: body.code,
       candidateRef: body.candidate_ref ?? body.candidateRef,
       rawDeviceToken: readDeviceToken(req),
+      req,
     });
   },
 ));

@@ -5599,7 +5599,17 @@ Yeni kayıt olan veya daireye eklenen sakinlere kullanıcı adı atanırken `318
 
 ---
 
-## 196. Dahili (@ahbu.local) Hesaplarda Yönetici PIN Sıfırlama ve Türkçe Kullanıcı Adı Girişi (2026-12-27)
+## 202. Dahili (@ahbu.local) Hesaplarda Yönetici PIN Sıfırlama ve Türkçe Kullanıcı Adı Girişi (2026-12-27)
 
-- [ ] **196.1. Dahili hesapta site yöneticisi PIN sıfırlama:** İlk şifresini değiştirmiş (`must_change_password = false`, `resident_pin_issued = false`) dahili `@ahbu.local` daire hesabında Site Yöneticisi hesabıyla Daireler ve Kişiler ekranlarından `"PIN'i Sıfırla"` / `"Geçici Şifre / PIN Sıfırla"` işlemini çalıştırın. `409` almadan geçici PIN üretildiğini, bir kez gösterildiğini, eski oturumun düştüğünü ve giriş kilidinin açıldığını; gerçek e-postalı kendi parolasını belirlemiş hesaplarda ise sıfırlamanın hâlâ `409` ile engellendiğini doğrulayın.
-- [ ] **196.2. Türkçe karakter ve büyük `İ` ile kullanıcı adı girişi:** ASCII `login_name` değerine sahip hesaplarda giriş ekranından `İlker.caliskan`, `Sertunç.keskin`, `Aydın`, `Erdem.Koç` gibi büyük `İ` veya Türkçe harf içeren kullanıcı adlarıyla doğru şifreyi girin. `401` almadan girişin `200 OK` ile tamamlandığını doğrulayın.
+- [ ] **202.1. Dahili hesapta site yöneticisi PIN sıfırlama:** İlk şifresini değiştirmiş (`must_change_password = false`, `resident_pin_issued = false`) dahili `@ahbu.local` daire hesabında Site Yöneticisi hesabıyla Daireler ve Kişiler ekranlarından `"PIN'i Sıfırla"` / `"Geçici Şifre / PIN Sıfırla"` işlemini çalıştırın. `409` almadan geçici PIN üretildiğini, bir kez gösterildiğini, eski oturumun düştüğünü ve giriş kilidinin açıldığını; gerçek e-postalı kendi parolasını belirlemiş hesaplarda ise sıfırlamanın hâlâ `409` ile engellendiğini doğrulayın.
+- [ ] **202.2. Türkçe karakter ve büyük `İ` ile kullanıcı adı girişi:** ASCII `login_name` değerine sahip hesaplarda giriş ekranından `İlker.caliskan`, `Sertunç.keskin`, `Aydın`, `Erdem.Koç` gibi büyük `İ` veya Türkçe harf içeren kullanıcı adlarıyla doğru şifreyi girin. `401` almadan girişin `200 OK` ile tamamlandığını doğrulayın.
+
+---
+
+## 203. Paket 1 Acil Güvenlik ve Mantık Düzeltmeleri (2026-12-28)
+
+- [ ] **203.1. İkincil e-posta / telefon üzerinden OAuth ve SMS hesap ele geçirme engeli (K1–K2):** Gerçek e-postalı veya yönetici/süper kullanıcı hesabının bağlı olduğu dairede `PATCH /manager/apartments/:id/resident` ile `resident_email` değiştirildiğinde `apartments.resident_email` alanının ezilmediğini; ikincil `apartments.resident_email` / `site_people.email` ve `site_people.phone` eşleşmelerinin yalnız tek-site dahili (`@ahbu.local`) `apartment_owner` hesaplarıyla sınırlandığını doğrulayın.
+- [ ] **203.2. Üretim rate-limiter koruması (K3):** Canlı ortamda `loginRateLimiter` vb. hız sınırlayıcıların 1000× gevşetilmeden gerçek `rule.max` eşiğiyle `429` döndüğünü doğrulayın.
+- [ ] **203.3. Plaka kapısı canlı cihaz & yön kontrolü (K4, H11):** Site A'dan alınıp Site B'ye taşınan cihazın eski `plate_gates.device_uid` kaydı üzerinden Site A tarafından tetiklenemediğini; pasif kapıların (`is_active = FALSE`) plaka kabulünde açılmadığını; `giris` yönlü kapıda `auto` kameradan gelen `cikis` isteğinin kota/onay kurallarını atlayamadığını doğrulayın.
+- [ ] **203.4. Kimlik sahiplenme PIN kilidi, OAuth yönlendirmesi ve SMS DoS koruması (K5, H6–H7, H9, M18):** Parola döndürülmeyen akışlarda (`sms_account_select` vb.) `apartments.resident_pin_issued` bayrağının silinmediğini; mevcut `user_oauth_identities` satırının yeni `user_code` değerine taşındığını; bağlı OAuth kullanıcısının sonraki girişlerinde parolasının dönmediğini ve aktif SMS kodu yokken kilit sayacının artmadığını doğrulayın.
+- [ ] **203.5. Kapı cihaz değişimi, `door_control` modülü ve `local_control_token` döndürme (H10, H12–H13):** `POST /manager/doors/:id/replace-device` ile kayıtsız hex UID gönderildiğinde `404 DEVICE_NOT_FOUND` döndüğünü, onaylanmamış sitede reddedildiğini, süper kullanıcının kapattığı `door_control` modülünün zorla açılmadığını ve cihaz değişimi/sökümü/silinmesi ile yönetici tarafından kullanıcı pasifleştirildiğinde ilgili `local_control_token` değerlerinin döndürüldüğünü doğrulayın.

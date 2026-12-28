@@ -465,6 +465,7 @@ membershipRouter.post('/membership/claim-existing-account', authRequired, claimE
       phone: body.phone ?? null,
       code: body.code ?? null,
       rawDeviceToken: readDeviceToken(req),
+      req,
     });
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(result);

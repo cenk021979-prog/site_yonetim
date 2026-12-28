@@ -480,7 +480,7 @@ export async function resolveManagerPlateTarget(db, { siteCode, gateId, cameraId
   if (exactCameraId === null && exactGateId === null) return null;
   const result = await db.query(
     `SELECT g.id, g.door_id, g.name AS gate_name,
-            COALESCE(g.device_uid, d.device_uid) AS device_uid,
+            d.device_uid AS device_uid,
             COALESCE(sd.door_name, g.name) AS door_name
        FROM plate_gates g
        JOIN site_doors sd ON sd.id = g.door_id AND sd.site_code = g.site_code AND sd.is_active = TRUE

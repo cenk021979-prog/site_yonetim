@@ -221,14 +221,16 @@ describe('replaceDoorDevice - UID/QR yolunda owner_user_id users.id olarak yazil
     assert.equal(claimUpdate(owned), null);
   });
 
-  it('envanterde olmayan gecerli hex UID: INSERT owner_user_id = users.id', async () => {
+  it('envanterde olmayan gecerli hex UID: sahte cihaz INSERT edilmez, 404 DEVICE_NOT_FOUND doner', async () => {
     const client = fakeClient({ device: null });
     pool.query = managerOf101;
     pool.connect = async () => client;
-    await replaceDoorDevice({ doorId: 10, newDeviceInput: 'GD-WROOM-AABBCCDDEEFF', authUser: manager });
-    const index = client.sqls.findIndex((sql) => /^INSERT INTO devices/.test(sql));
-    assert.ok(index >= 0, 'INSERT calismali');
-    assert.deepEqual(client.params[index], ['AABBCCDDEEFF', 'esp32_wroom', 7, 48213]);
+    await assert.rejects(
+      () => replaceDoorDevice({ doorId: 10, newDeviceInput: 'GD-WROOM-AABBCCDDEEFF', authUser: manager }),
+      isCode('DEVICE_NOT_FOUND', 404),
+    );
+    assert.equal(client.sqls.some((sql) => /^INSERT INTO devices/.test(sql)), false, 'INSERT calismamali');
+    assert.ok(client.log.includes('ROLLBACK'));
   });
 
   it('sirket stogundaki (super_user, site_code=null) cihaz degistirmede atomik devralinir (409 degil)', async () => {

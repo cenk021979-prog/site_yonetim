@@ -495,6 +495,11 @@ adminRouter.patch('/admin/users/:id', authRequired, requireSuperUser, async (req
     if (!updated) {
       return respondUserNotUpdated(res, userCode);
     }
+    if (isActive === false) {
+      await rotateLocalControlTokensForUserAccess(userCode, 'user_deactivated_by_admin').catch((rotateError) => {
+        console.error('[admin] user_deactivated local_control_token yenilenemedi', rotateError?.code || rotateError?.message);
+      });
+    }
     return res.status(200).json({ user: mapUserRow(updated) });
   } catch (error) {
     return handleUserMutationError(error, res, 'Kullanici guncellenemedi.');

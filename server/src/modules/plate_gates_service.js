@@ -265,10 +265,9 @@ async function assertGateRefs(db, siteCode, input, cameras, gateId) {
       `SELECT 1 FROM devices d
         WHERE d.device_uid = $1
           AND (d.site_code = $2
-               OR EXISTS (SELECT 1 FROM site_doors sd WHERE sd.site_code = $2 AND sd.assigned_device_id = d.id)
-               OR EXISTS (SELECT 1 FROM plate_gates pg WHERE pg.id = $3 AND pg.site_code = $2 AND pg.device_uid = d.device_uid))
+               OR EXISTS (SELECT 1 FROM site_doors sd WHERE sd.site_code = $2 AND sd.is_active = TRUE AND sd.assigned_device_id = d.id))
         LIMIT 1`,
-      [input.device_uid, siteCode, gateId ?? 0],
+      [input.device_uid, siteCode],
     );
     if (!device.rows[0]) throw notFound('SmartKeyPass cihazı', 'DEVICE_NOT_FOUND');
     const taken = await db.query(`SELECT 1 FROM plate_gates WHERE site_code = $1 AND device_uid = $2 AND id <> $3 LIMIT 1`, [siteCode, input.device_uid, gateId ?? 0]);

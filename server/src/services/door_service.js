@@ -1,6 +1,7 @@
 import { pool } from '../db.js';
 import { publishLocalControlConfig } from '../mqtt_bridge.js';
-import { ensureDeviceLocalControlToken } from './device_service.js';
+import { ensureDeviceLocalControlToken, rotateLocalControlTokensForDeviceIds } from './device_service.js';
+import { isModuleActiveOnPlatform } from '../modules/platform_modules_schema.js';
 import {
   authUserCodeValue,
   authUserDbId,
@@ -209,14 +210,15 @@ export async function updateDoorDeviceAssignment({
       [Number(device.id)],
     );
 
-    if (door.assigned_device_id != null && Number(door.assigned_device_id) !== Number(device.id)) {
+    const previousDoorDeviceId = door.assigned_device_id != null ? Number(door.assigned_device_id) : null;
+    if (previousDoorDeviceId !== null && previousDoorDeviceId !== Number(device.id)) {
       await client.query(
         `
           UPDATE devices
           SET site_code = NULL, gate_name = NULL
           WHERE id = $1
         `,
-        [Number(door.assigned_device_id)],
+        [previousDoorDeviceId],
       );
     }
 
@@ -238,16 +240,18 @@ export async function updateDoorDeviceAssignment({
       [Number(door.site_code), door.door_name, Number(device.id)],
     );
 
-    // Cihaz kapıya bağlandığında Geçiş Kontrol (door_control) modülü otomatik aktif edilir
-    await client.query(
-      `
-        INSERT INTO site_modules (site_code, module_code, enabled, updated_at)
-        VALUES ($1, 'door_control', TRUE, NOW())
-        ON CONFLICT (site_code, module_code)
-        DO UPDATE SET enabled = TRUE, updated_at = NOW()
-      `,
-      [Number(door.site_code)],
-    );
+    // Platform genelinde door_control açıksa ve sitede henüz kayıt yoksa otomatik aç;
+    // süper kullanıcının site bazında kapattığı modül (enabled = FALSE) asla zorla açılmaz.
+    if (await isModuleActiveOnPlatform('door_control', client)) {
+      await client.query(
+        `
+          INSERT INTO site_modules (site_code, module_code, enabled, updated_at)
+          VALUES ($1, 'door_control', TRUE, NOW())
+          ON CONFLICT (site_code, module_code) DO NOTHING
+        `,
+        [Number(door.site_code)],
+      );
+    }
 
     const finalResult = await client.query(
       `
@@ -282,6 +286,19 @@ export async function updateDoorDeviceAssignment({
     );
 
     await client.query('COMMIT');
+    const rotatedIds = [];
+    if (previousDoorDeviceId !== null && previousDoorDeviceId !== Number(device.id)) {
+      rotatedIds.push(previousDoorDeviceId);
+    }
+    const previousDeviceSiteCode = device.site_code != null ? Number(device.site_code) : null;
+    if (previousDeviceSiteCode !== null && previousDeviceSiteCode !== Number(door.site_code)) {
+      rotatedIds.push(Number(device.id));
+    }
+    if (rotatedIds.length > 0) {
+      await rotateLocalControlTokensForDeviceIds(rotatedIds, 'door_device_reassigned').catch((rotateError) => {
+        auditLog('local_control_token_rotate_failed', { door_id: doorId, error: rotateError?.message });
+      });
+    }
     return finalResult.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');
@@ -575,6 +592,11 @@ export async function unassignDoorDevice({ doorId, authUser = null }) {
     );
 
     await client.query('COMMIT');
+    if (door.assigned_device_id) {
+      await rotateLocalControlTokensForDeviceIds([Number(door.assigned_device_id)], 'door_device_unassigned').catch((rotateError) => {
+        auditLog('local_control_token_rotate_failed', { door_id: doorId, error: rotateError?.message });
+      });
+    }
     return finalResult.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');
@@ -762,6 +784,11 @@ export async function deleteDoor({ doorId, authUser = null }) {
     );
 
     await client.query('COMMIT');
+    if (door.assigned_device_id) {
+      await rotateLocalControlTokensForDeviceIds([Number(door.assigned_device_id)], 'door_deleted').catch((rotateError) => {
+        auditLog('local_control_token_rotate_failed', { door_id: id, error: rotateError?.message });
+      });
+    }
     return { ok: true, deletedDoorId: id, siteCode };
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1005,23 +1032,8 @@ export async function replaceDoorDevice({
         targetDeviceId = existingDev.id;
         targetDeviceUid = existingDev.device_uid;
       } else {
-        // Yeni cihaz kaydı: yalnızca geçerli (onaltılık) UID'den oluşturulur; rastgele metinle cihaz satırı açılmaz
-        if (!/^[0-9A-F]{6,32}$/.test(cleanUid)) {
-          throw doorServiceError('DEVICE_NOT_FOUND', 404);
-        }
-        // Yeni cihaz kaydı oluştur ve bu kullanıcıya sahiplendir
-        let detectedHardware = 'esp32_wroom';
-        if (raw.toUpperCase().includes('C3') || raw.toUpperCase().includes('MINI')) {
-          detectedHardware = 'esp32_c3';
-        }
-        const insertRes = await client.query(
-          `INSERT INTO devices (device_uid, hardware_type, owner_user_id, assigned_user_code, claimed_at, qr_reader_enabled)
-           VALUES ($1, $2, $3, $4, NOW(), TRUE)
-           RETURNING id, device_uid`,
-          [cleanUid, detectedHardware, actor.db_id, actor.user_code],
-        );
-        targetDeviceId = insertRes.rows[0].id;
-        targetDeviceUid = insertRes.rows[0].device_uid;
+        // Kayıtsız cihaz UID ile MQTT/token'sız bozuk envanter satırı açılmaz (claimDevice ile aynı sözleşme).
+        throw doorServiceError('DEVICE_NOT_FOUND', 404);
       }
     } else {
       throw doorServiceError('MISSING_NEW_DEVICE', 400);
@@ -1068,16 +1080,18 @@ export async function replaceDoorDevice({
       [Number(door.site_code), door.door_name, targetDeviceId],
     );
 
-    // Cihaz kapıya bağlandığında Geçiş Kontrol (door_control) modülü otomatik aktif edilir
-    await client.query(
-      `
-        INSERT INTO site_modules (site_code, module_code, enabled, updated_at)
-        VALUES ($1, 'door_control', TRUE, NOW())
-        ON CONFLICT (site_code, module_code)
-        DO UPDATE SET enabled = TRUE, updated_at = NOW()
-      `,
-      [Number(door.site_code)],
-    );
+    // Platform genelinde door_control açıksa ve sitede henüz kayıt yoksa otomatik aç;
+    // süper kullanıcının site bazında kapattığı modül (enabled = FALSE) asla zorla açılmaz.
+    if (await isModuleActiveOnPlatform('door_control', client)) {
+      await client.query(
+        `
+          INSERT INTO site_modules (site_code, module_code, enabled, updated_at)
+          VALUES ($1, 'door_control', TRUE, NOW())
+          ON CONFLICT (site_code, module_code) DO NOTHING
+        `,
+        [Number(door.site_code)],
+      );
+    }
 
     // 7. Güncellenmiş kapıyı çek
     const updatedDoorRes = await client.query(
@@ -1117,6 +1131,18 @@ export async function replaceDoorDevice({
     );
 
     await client.query('COMMIT');
+    const rotatedIds = [];
+    if (oldDeviceId && Number(oldDeviceId) !== Number(targetDeviceId)) {
+      rotatedIds.push(Number(oldDeviceId));
+    }
+    if (targetDeviceId) {
+      rotatedIds.push(Number(targetDeviceId));
+    }
+    if (rotatedIds.length > 0) {
+      await rotateLocalControlTokensForDeviceIds(rotatedIds, 'door_device_replaced').catch((rotateError) => {
+        auditLog('local_control_token_rotate_failed', { door_id: doorId, error: rotateError?.message });
+      });
+    }
 
     return {
       door: updatedDoorRes.rows[0],

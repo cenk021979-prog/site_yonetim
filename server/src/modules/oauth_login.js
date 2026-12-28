@@ -491,6 +491,7 @@ async function completeVerifiedSocialLogin({
   let committed = false;
   let user = null;
   let isNewUser = false;
+  let matchedViaOAuthIdentity = false;
   let wasUnverified = false;
   let passwordRotated = false;
   let claimedExistingAccount = false;
@@ -523,6 +524,7 @@ async function completeVerifiedSocialLogin({
         await client.query('DELETE FROM user_oauth_identities WHERE id = $1', [row.identity_id]);
       } else {
         user = row;
+        matchedViaOAuthIdentity = true;
         await client.query(
           `UPDATE user_oauth_identities SET last_login_at = NOW(), email = COALESCE($2, email) WHERE id = $1`,
           [row.identity_id, cleanEmail],
@@ -683,9 +685,11 @@ async function completeVerifiedSocialLogin({
 
     if (
       !isNewUser &&
+      !matchedViaOAuthIdentity &&
       isIdentityResolverEnabled() &&
       (isInternalEmail(user.email) || (user._matchedVia && user._matchedVia !== 'users_email'))
     ) {
+      const wasInternal = isInternalEmail(user.email);
       const claimRes = await claimSingleStrongCandidate(client, {
         candidate: user,
         provider: cleanProvider,
@@ -694,7 +698,7 @@ async function completeVerifiedSocialLogin({
         fullName: claims.fullName ?? fullName ?? null,
         clearTemporaryPin: false,
       });
-      if (claimRes.claimed || claimRes.upgradedEmail) {
+      if (claimRes.upgradedEmail || (wasInternal && claimRes.claimed)) {
         claimedExistingAccount = true;
         // Parola rotasyonu ve post-commit resident_pin_issued temizligi alttaki standart blokta tek elden yapilsin.
         wasUnverified = true;

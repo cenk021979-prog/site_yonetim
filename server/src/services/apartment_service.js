@@ -392,17 +392,27 @@ export async function provisionApartmentResident({
           `,
           [fullName, internalEmail, finalLoginName, phoneNumber, isActive, userCode],
         );
+        await client.query(
+          `
+            UPDATE apartments
+            SET
+              resident_email = $1,
+              is_active = $2
+            WHERE id = $3
+          `,
+          [residentEmail, isActive, apartmentId],
+        );
+      } else {
+        // Gerçek (dahili olmayan) hesapta apartments.resident_email ezilmez: aksi halde OAuth ikincil eşleşme riski doğar.
+        await client.query(
+          `
+            UPDATE apartments
+            SET is_active = $1
+            WHERE id = $2
+          `,
+          [isActive, apartmentId],
+        );
       }
-      await client.query(
-        `
-          UPDATE apartments
-          SET
-            resident_email = $1,
-            is_active = $2
-          WHERE id = $3
-        `,
-        [residentEmail, isActive, apartmentId],
-      );
     }
 
     const finalResult = await client.query(`${APARTMENT_ROW_SELECT_SQL} WHERE a.id = $1`, [apartmentId]);
