@@ -2,6 +2,19 @@
 
 Bu kılavuz Windows'tan Mac'e geçerken hiçbir gizli anahtarı Git'e koymadan eksiksiz ve güvenli kurulum yapmak için hazırlanmıştır.
 
+## Sunucu Bilgileri
+
+| Bilgi | Değer |
+| --- | --- |
+| VPS IP | `178.210.161.55` |
+| SSH | `salihceylan@178.210.161.55` (port `22`, anahtarla giriş) |
+| Web / API | `https://api.gudeteknoloji.com.tr` |
+| MQTT (TLS) | `mqtt.gudeteknoloji.com.tr:8883` |
+| Backend Dizini | `/var/www/site_kapi_kontrol/server` |
+| Web / İndirme Dizini | `/var/www/site_kapi_kontrol/build/web` |
+| Geçici Taşıma Kasası | `/home/salihceylan/mac_migration/` (taşıma bitince silinir) |
+| PM2 Süreç Adı | `kapi-api` |
+
 ## 1. Gerekli Araçların Kurulumu (Mac Terminal)
 
 ```bash
