@@ -244,9 +244,14 @@ class AuthService extends ChangeNotifier {
         await logout();
         return;
       }
-      if (_sessionDiffers(active, fresh)) {
+      final tokenChanged = fresh.token != active.token;
+      if (tokenChanged || _sessionDiffers(active, fresh)) {
         _session = fresh;
         await _persist();
+        final knownDoors = _lastMyDoors;
+        if (tokenChanged && knownDoors != null) {
+          _syncDoorWidget(fresh, knownDoors);
+        }
         _notifySafely();
       }
     } on ApiException catch (e) {

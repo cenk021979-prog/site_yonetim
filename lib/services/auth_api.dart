@@ -3736,11 +3736,16 @@ class AuthApi {
     );
     _ensureStatus(response, 200);
     final payload = _decodePayload(response);
+    final refreshedToken = (payload['token'] as String?)?.trim();
+    final effectiveToken =
+        (refreshedToken != null && refreshedToken.isNotEmpty)
+            ? refreshedToken
+            : token;
     return _parsePayload('Profil bilgisi', () {
       final user = payload['user'] as Map<String, dynamic>;
       return _toUserSession(
         user: user,
-        token: token,
+        token: effectiveToken,
         fallbackId: current.id,
         fallbackRole: current.role,
         fallbackIsActive: current.isActive,

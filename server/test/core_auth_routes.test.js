@@ -17,6 +17,7 @@ import {
   verifyCodeLimiter,
 } from '../src/middlewares/rate_limiters.js';
 import { passwordVersionOf, signAccessToken, verifyAccessToken } from '../src/jwt.js';
+import jwt from 'jsonwebtoken';
 
 const SECRET = 'k9Fz-test-only-long-secret-value-0123456789abcdef';
 const PASSWORD = 'Dogru-Parola-1';
@@ -209,6 +210,42 @@ describe('auth_routes (C1/C8/C12, enumeration, sizinti)', () => {
       const emailRes = await post('/auth/login', { email: 'sertunç@example.com', password: PASSWORD });
       assert.equal(emailRes.status, 401);
       assert.equal(foldedQueries, 3, 'e-posta icin Turkce katlama yedek sorgusu calismamali');
+    });
+
+    it('bosluklu ve tireli kullanici adi nokta ayiricili login_name ile eslesir; e-posta ve yanlis parolada guvenlik korunur', async () => {
+      const users = [
+        { ...baseUser, id: 61, user_code: 61, email: 'tuncay.1@ahbu.local', login_name: 'tuncay.dalkiran' },
+        { ...baseUser, id: 62, user_code: 62, email: 'sukru.2@ahbu.local', login_name: 'sukru.su.deposu' },
+      ];
+      let fallbackQueries = 0;
+      poolHandler = async (text, params) => {
+        if (text.includes('LOWER(email) = LOWER($1)')) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('WHERE LOWER(login_name) = LOWER($1)')) {
+          fallbackQueries += 1;
+          const ident = String(params[0]).toLowerCase();
+          const match = users.find((u) => u.login_name === ident);
+          return match ? { rows: [{ ...match }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+
+      for (const typed of ['tuncay dalkiran', 'Tuncay  Dalkıran', 'Şükrü - Su Deposu']) {
+        const res = await post('/auth/login', { email: typed, password: PASSWORD });
+        assert.equal(res.status, 200, typed);
+      }
+      assert.equal(fallbackQueries, 3);
+
+      const emailRes = await post('/auth/login', { email: 'tuncay dalkiran@example.com', password: PASSWORD });
+      assert.equal(emailRes.status, 401);
+      assert.equal(fallbackQueries, 3, 'e-posta icin bosluk->nokta yedek sorgusu calismamali');
+
+      const wrong = await post('/auth/login', { email: 'tuncay dalkiran', password: 'yanlis-parola' });
+      const missing = await post('/auth/login', { email: 'olmayan kullanici', password: 'yanlis-parola' });
+      assert.equal(wrong.status, 401);
+      assert.equal(missing.status, 401);
+      assert.deepEqual(await wrong.json(), await missing.json());
     });
 
     it('yanlis parola ile var olmayan kullanici AYNI 401 yanitini verir (enumeration yok)', async () => {
@@ -654,6 +691,100 @@ describe('auth_routes (C1/C8/C12, enumeration, sizinti)', () => {
     it('e-posta degistirme hala reddedilir', async () => {
       const response = await patch({ email: 'baska@example.com' });
       assert.equal(response.status, 400);
+    });
+  });
+
+  // --------------------------------------------------------------------- GET /me (sliding refresh)
+  describe('GET /me (sessiz JWT yenileme)', () => {
+    const getMe = (token) =>
+      fetch(`${baseUrl}/me`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+    const makeToken = (expiresInSeconds) =>
+      jwt.sign(
+        { sub: '42', pv: passwordVersionOf(PASSWORD_HASH) },
+        SECRET,
+        { algorithm: 'HS256', expiresIn: expiresInSeconds },
+      );
+
+    let savedExpiresIn;
+
+    beforeEach(() => {
+      savedExpiresIn = process.env.JWT_EXPIRES_IN;
+      process.env.JWT_EXPIRES_IN = '30d';
+      poolHandler = async (text) => {
+        if (text.includes('db_id')) {
+          return { rows: [{ ...baseUser, password_hash: PASSWORD_HASH }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+    });
+
+    afterEach(() => {
+      if (savedExpiresIn === undefined) delete process.env.JWT_EXPIRES_IN;
+      else process.env.JWT_EXPIRES_IN = savedExpiresIn;
+    });
+
+    it('taze token (kalan >= yari omur): 200 ve token alani donmez', async () => {
+      const response = await getMe(makeToken(20 * 86400));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.token, undefined);
+      assert.equal(body.user.id, 42);
+    });
+
+    it('yari omru gecmis token: 200 + Cache-Control: no-store + yeni pv-bagli token', async () => {
+      const response = await getMe(makeToken(10 * 86400));
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const body = await response.json();
+      assert.ok(body.token);
+      const claims = verifyAccessToken(body.token);
+      assert.equal(claims.sub, '42');
+      assert.equal(claims.pv, passwordVersionOf(PASSWORD_HASH));
+      const ttl = claims.exp - claims.iat;
+      assert.ok(ttl >= 30 * 86400 - 5 && ttl <= 30 * 86400 + 5, `beklenmeyen ttl: ${ttl}`);
+    });
+
+    it('must_change_password true iken token yenilenmez', async () => {
+      poolHandler = async (text) => {
+        if (text.includes('db_id')) {
+          return { rows: [{ ...baseUser, must_change_password: true, password_hash: PASSWORD_HASH }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+      const response = await getMe(makeToken(5 * 86400));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.token, undefined);
+    });
+
+    it('deneme hesabinda (trial_context dolu) token yenilenmez', async () => {
+      poolHandler = async (text) => {
+        if (text.includes('db_id')) {
+          return {
+            rows: [{
+              ...baseUser,
+              password_hash: PASSWORD_HASH,
+              trial_context: {
+                code_id: 1,
+                site_code: 999,
+                expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+                revoked_at: null,
+                demo_site_code: '999',
+              },
+            }],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+      const response = await getMe(makeToken(5 * 86400));
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.token, undefined);
     });
   });
 });

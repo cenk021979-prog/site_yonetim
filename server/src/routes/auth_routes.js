@@ -2,7 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { pool } from '../db.js';
-import { signAccessToken } from '../jwt.js';
+import { shouldRenewAccessToken, signAccessToken } from '../jwt.js';
 import { escapeHtml, sendPasswordResetEmail } from '../mailer.js';
 import { authRequired, getAuthUserCode } from '../middlewares/auth_middleware.js';
 import { newErrorId, respondWithServiceError } from '../middlewares/error_handler.js';
@@ -752,13 +752,25 @@ function normalizeLoginIdentifier(raw) {
     .slice(0, MAX_IDENTIFIER_LENGTH);
 }
 
-// Yalnız '@' içermeyen kullanıcı adları için Türkçe karakter katlaması yedek eşleşmesi.
-function foldLoginName(exactIdentifier) {
+// Yalnız '@' içermeyen kullanıcı adları için boşluk/tire -> nokta ve Türkçe karakter katlaması yedek adayları.
+function buildLoginNameFallbacks(exactIdentifier) {
   if (!exactIdentifier || exactIdentifier.includes('@')) {
-    return null;
+    return [];
   }
   const folded = foldText(exactIdentifier);
-  return folded && folded !== exactIdentifier ? folded : null;
+  const dotSeparated = folded
+    .replace(/\s+[-–—]\s+/g, '.')
+    .replace(/\s+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  const out = [];
+  if (dotSeparated && dotSeparated !== exactIdentifier) {
+    out.push(dotSeparated);
+  }
+  if (folded && folded !== exactIdentifier && !out.includes(folded)) {
+    out.push(folded);
+  }
+  return out;
 }
 
 // Tek tip kilit yanıtı: hangi katmanın (hesap/IP/çift) kilitlediği ve hesabın var olup olmadığı yanıttan çıkarılamaz.
@@ -837,36 +849,40 @@ authRouter.post('/auth/login', loginRateLimiter, async (req, res) => {
     );
 
     let row = result.rows[0];
-    const foldedIdentifier = !row ? foldLoginName(identifier) : null;
-    if (foldedIdentifier) {
-      const foldedRes = await pool.query(
-        `
-        SELECT
-          user_code AS id,
-          full_name,
-          email,
-          login_name,
-          role,
-          is_active,
-          email_verified,
-          approval_status,
-          phone_number,
-          created_at,
-          password_hash,
-          (COALESCE(users.must_change_password, FALSE) OR EXISTS (
-            SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
-          )) AS must_change_password,
-          EXISTS (
-            SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
-          ) AS pin_issued
-        FROM users
-        WHERE LOWER(login_name) = LOWER($1)
-        ORDER BY user_code ASC
-        LIMIT 1
-        `,
-        [foldedIdentifier],
-      );
-      row = foldedRes.rows[0];
+    if (!row) {
+      for (const candidateLogin of buildLoginNameFallbacks(identifier)) {
+        const foldedRes = await pool.query(
+          `
+          SELECT
+            user_code AS id,
+            full_name,
+            email,
+            login_name,
+            role,
+            is_active,
+            email_verified,
+            approval_status,
+            phone_number,
+            created_at,
+            password_hash,
+            (COALESCE(users.must_change_password, FALSE) OR EXISTS (
+              SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
+            )) AS must_change_password,
+            EXISTS (
+              SELECT 1 FROM apartments a WHERE a.resident_user_code = users.user_code AND a.resident_pin_issued = TRUE
+            ) AS pin_issued
+          FROM users
+          WHERE LOWER(login_name) = LOWER($1)
+          ORDER BY user_code ASC
+          LIMIT 1
+          `,
+          [candidateLogin],
+        );
+        if (foldedRes.rows[0]) {
+          row = foldedRes.rows[0];
+          break;
+        }
+      }
     }
     if (!row) {
       // Bekleyen kayıt (e-posta henüz doğrulanmadı, users satırı yok): doğru parola, eski doğrulanmamış hesapla aynı
@@ -964,7 +980,17 @@ authRouter.post('/auth/login', loginRateLimiter, async (req, res) => {
 
 // GET /me
 authRouter.get('/me', authRequired, async (req, res) => {
-  return res.status(200).json({ user: mapUserRow(req.authUser) });
+  const body = { user: mapUserRow(req.authUser) };
+  if (
+    !req.authUser.trial
+    && req.authUser.must_change_password !== true
+    && Boolean(req.authPasswordVersion)
+    && shouldRenewAccessToken(req.auth)
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    body.token = signAccessToken(req.authUser, { passwordVersion: req.authPasswordVersion });
+  }
+  return res.status(200).json(body);
 });
 
 // PATCH /me

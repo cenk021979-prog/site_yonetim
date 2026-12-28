@@ -95,7 +95,11 @@ export function signAccessToken(user, options = {}) {
     sub: String(user.id),
   };
   const passwordHash = options?.passwordHash ?? user?.password_hash;
-  const pv = passwordVersionOf(passwordHash);
+  const pv = passwordHash
+    ? passwordVersionOf(passwordHash)
+    : (typeof options?.passwordVersion === 'string' && options.passwordVersion.length > 0
+      ? options.passwordVersion
+      : null);
   if (pv) {
     payload.pv = pv;
   }
@@ -103,6 +107,21 @@ export function signAccessToken(user, options = {}) {
     algorithm: JWT_ALGORITHM,
     expiresIn: effectiveExpiresSeconds(options?.expiresInSeconds),
   });
+}
+
+/**
+ * Kalan omur yapilandirilmis JWT omrunun yarisinin altina dustugunde sessiz yenileme onerir.
+ */
+export function shouldRenewAccessToken(claims, { nowMs = Date.now(), env = process.env } = {}) {
+  if (!claims || typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) {
+    return false;
+  }
+  const configuredSeconds = resolveJwtExpiresSeconds(env);
+  const remainingSeconds = claims.exp - Math.floor(nowMs / 1000);
+  if (remainingSeconds <= 0) {
+    return false;
+  }
+  return remainingSeconds < Math.floor(configuredSeconds / 2);
 }
 
 function requireExpiry(claims) {

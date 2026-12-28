@@ -7,6 +7,7 @@ import {
   isPasswordVersionValid,
   passwordVersionOf,
   resetJwtSecretWarning,
+  shouldRenewAccessToken,
   signAccessToken,
   verifyAccessToken,
 } from '../src/jwt.js';
@@ -100,6 +101,17 @@ describe('JWT ömrü (JWT_EXPIRES_IN)', () => {
     process.env.JWT_EXPIRES_IN = '3600';
     const hour = jwt.decode(signAccessToken({ id: 1 }, { passwordHash: HASH }));
     assert.equal(hour.exp - hour.iat, 3600, 'eskiden jsonwebtoken "3600"ü 3,6 saniye sayardı');
+  });
+
+  it('shouldRenewAccessToken: kalan >= %50 false, < %50 true, suresi dolmus false, 30d->90d gecisinde yeniler', () => {
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    assert.equal(shouldRenewAccessToken({ exp: nowSec + 15 * 86400 }, { nowMs, env: { JWT_EXPIRES_IN: '30d' } }), false);
+    assert.equal(shouldRenewAccessToken({ exp: nowSec + 15 * 86400 - 1 }, { nowMs, env: { JWT_EXPIRES_IN: '30d' } }), true);
+    assert.equal(shouldRenewAccessToken({ exp: nowSec }, { nowMs, env: { JWT_EXPIRES_IN: '30d' } }), false);
+    assert.equal(shouldRenewAccessToken({ exp: nowSec - 60 }, { nowMs, env: { JWT_EXPIRES_IN: '30d' } }), false);
+    assert.equal(shouldRenewAccessToken({}, { nowMs, env: { JWT_EXPIRES_IN: '30d' } }), false);
+    assert.equal(shouldRenewAccessToken({ exp: nowSec + 20 * 86400 }, { nowMs, env: { JWT_EXPIRES_IN: '90d' } }), true);
   });
 
   it('validateEnv: 365d için kırpma uyarısı, 60d için öneri uyarısı', () => {
@@ -228,7 +240,7 @@ describe('Üretimde kısa JWT_SECRET: açılış ÇÖKMEZ, güvenlik uyarısı; 
 
   it('authRequired (NODE_ENV tanımsız, canlıdaki gibi): sırrı bilen ama parola özetini bilmeyen sahte token 401 TOKEN_REVOKED', async () => {
     process.env.JWT_SECRET = NEW_SECRET;
-    const forged = jwt.sign({ sub: '42', role: 'super_user' }, NEW_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+      const forged = jwt.sign({ sub: '42', role: 'super_user' }, NEW_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
     const originalQuery = pool.query;
     pool.query = async () => ({
       rowCount: 1,

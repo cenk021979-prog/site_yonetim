@@ -1,5 +1,5 @@
 import { pool } from '../db.js';
-import { isPasswordVersionValid, verifyAccessToken } from '../jwt.js';
+import { isPasswordVersionValid, passwordVersionOf, verifyAccessToken } from '../jwt.js';
 import { DEMO_SITE_SETTING_KEY, TRIAL_MESSAGES, evaluateTrialRequest, isTrialAccountEmail } from '../modules/trial_access_common.js';
 
 // jsonwebtoken dogrulama hatalari (gecersiz/suresi dolmus/imza hatali) -> 401.
@@ -101,6 +101,7 @@ export async function authRequired(req, res, next) {
 
     const authUser = result.rows[0];
     const passwordHash = authUser.password_hash;
+    const authPasswordVersion = passwordVersionOf(passwordHash);
     // Parola hash'i istek nesnesine tasinmaz (yanlislikla yanita sizmasin).
     delete authUser.password_hash;
 
@@ -168,6 +169,7 @@ export async function authRequired(req, res, next) {
     }
 
     req.authUser = authUser;
+    req.authPasswordVersion = authPasswordVersion;
     return next();
   } catch (error) {
     return next(error);

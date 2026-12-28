@@ -5645,3 +5645,11 @@ Yeni kayıt olan veya daireye eklenen sakinlere kullanıcı adı atanırken `318
 - [ ] **206.3. BLE bağlantı kopması sonrası yeniden yayın (E28):** Wi-Fi kurulum modunda mobil uygulama BLE bağlantısını kestiğinde cihazın yeniden reklam (advertising) başlattığını ve cihazı yeniden başlatmaya gerek kalmadan tekrar bağlanılabildiğini doğrulayın.
 - [ ] **206.4. Meşgul rölede challenge yenileme (E30):** Röle aktifken (debounce süresi içinde) geçerli HMAC imzalı yerel UDP açma paketi geldiğinde `YEREL_SONUC_ROLE_MESGUL` döndüğünü ve challenge'ın yenilendiğini; debounce bittikten sonra aynı eski paketin tekrar oynatılamadığını doğrulayın.
 - [ ] **206.5. GM60 uzun QR engeli ve manuel röle zamanlayıcı sırası:** 384 bayttan uzun QR okutulduğunda MQTT'nin kopmadığını, `CMD_QR_DENIED` gönderildiğini ve debounce'un güncellendiğini; `roleManuelSeviye` içinde önceki `esp_timer`'ın `roleAktif` güncellenmeden önce durdurulduğunu doğrulayın.
+
+---
+
+## 207. 90 Günlük JWT, Sessiz Oturum Yenileme ve Kullanıcı Adı Boşluk→Nokta Toleransı (1.0.9+10, 2026-12-28)
+
+- [ ] **207.1. Canlı `JWT_EXPIRES_IN=90d` ayarı:** Yeni girişte dönen JWT'nin `exp - iat` farkının 90 gün (`7776000` sn) olduğunu ve `GET /health` yanıtının sağlıklı kaldığını doğrulayın.
+- [ ] **207.2. Sessiz oturum yenileme (`GET /me`):** Kalan süresi yarı ömrün altına düşmüş geçerli bir token ile `GET /me` çağrıldığında `200 OK`, `Cache-Control: no-store` ve yeni `token` (aynı `sub` ve `pv`) döndüğünü; mobil/web istemcinin yeni token'ı güvenli depoya kaydedip kullanıcıyı oturumdan düşürmediğini; taze tokenlarda `token` alanı dönmediğini; `must_change_password = TRUE` veya deneme hesaplarında yenileme yapılmadığını doğrulayın.
+- [ ] **207.3. Kullanıcı adında boşluk ve tire → nokta toleransı (`POST /auth/login`):** `tuncay.dalkiran` yerine `tuncay dalkiran` veya `Tuncay  Dalkıran`, `sukru.su.deposu` yerine `Şükrü - Su Deposu` yazarak giriş yapılabildiğini; `@` içeren e-posta girdilerinde ve yanlış şifre denemelerinde güvenlik/401 davranışının korunduğunu doğrulayın.
