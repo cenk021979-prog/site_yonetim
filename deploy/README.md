@@ -52,3 +52,9 @@ Betikler sır içermez. Parola/anahtar yazılmaz; `.env` dosyası dağıtım pak
 - `.env` değişiklikleri (ör. `COMPANY_API_KEY`) elle ve sırlar yazdırılmadan yapılır; aynı anahtar `company_qr_tool/.env` içine konur.
 - Uzak-yalnız artık dosyalar (`src/services/membership_routes.js`, `migrations/apply_020.js`, `scripts/trigger_ota_wroom.js`) silinmez.
 - Canlı `JWT_SECRET` (≥32 karakter), `JWT_EXPIRES_IN` ve `NODE_ENV=production` kararları kullanıcıya aittir (`BEKLEYEN_ISLER.md`).
+
+## macOS Notu
+
+- macOS BSD `tar` `--force-local` bayrağını desteklemez ve `._*` AppleDouble dosyaları üretebilir; arşivler daima `COPYFILE_DISABLE=1 tar -czf ...` ile alınır.
+- Mac üzerinde Windows `.exe` derlenemediğinden Web + Android APK yayını için `bash deploy/macos_release.sh` kullanılır; bu betik canlı sunucudaki mevcut `site_yonetim_windows.zip` ve `windows_version.json` dosyalarını silmeden yeni yayına taşır.
+- Ayrıntılı kurulum ve taşınacak gizli dosya listesi: `docs/MACOS_GECIS_KILAVUZU.md`.

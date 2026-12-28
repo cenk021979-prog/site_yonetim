@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:site_kapi_kontrol/models/app_config.dart';
+import 'package:site_kapi_kontrol/services/android_update_service.dart';
 import 'package:site_kapi_kontrol/ui/design/app_card.dart';
 import 'package:site_kapi_kontrol/ui/design/icon_orb.dart';
 import 'package:site_kapi_kontrol/ui/design/tokens.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Mağaza bağlantısını açan işlev; testlerde değiştirilebilir. `false`/hata = açılamadı.
+/// Güncelleme bağlantısını açan işlev; testlerde değiştirilebilir. `false`/hata = açılamadı.
 typedef StoreLauncher = Future<bool> Function(Uri uri);
 
-/// Varsayılan: bağlantıyı harici uygulamada (mağaza/tarayıcı) açar.
+/// Varsayılan: bağlantıyı harici uygulamada (tarayıcı) açar.
 Future<bool> openStoreUrl(Uri uri) =>
     launchUrl(uri, mode: LaunchMode.externalApplication);
 
@@ -78,6 +79,16 @@ class _UpdateRequiredViewState extends State<UpdateRequiredView> {
   Future<void> _open() async {
     final url = widget.storeUrl;
     if (url == null || _opening) return;
+    if (widget.launcher == openStoreUrl &&
+        AndroidUpdateService.instance.isSupported &&
+        url.toLowerCase().endsWith('.apk')) {
+      await AndroidUpdateService.instance.downloadAndInstall(
+        context,
+        downloadUrl: url,
+        targetVersion: widget.minimumVersion,
+      );
+      return;
+    }
     setState(() {
       _opening = true;
       _openFailed = false;
@@ -141,8 +152,7 @@ class _UpdateRequiredViewState extends State<UpdateRequiredView> {
                     if (!hasUrl) ...[
                       const SizedBox(height: AppSpace.sm),
                       Text(
-                        'Uygulamayı mağazadan (Google Play veya App Store) '
-                        'güncelleyebilirsiniz.',
+                        'Yeni sürümü api.gudeteknoloji.com.tr adresinden indirip kurabilirsiniz.',
                         textAlign: TextAlign.center,
                         style: th.bodyMedium,
                       ),
@@ -152,8 +162,8 @@ class _UpdateRequiredViewState extends State<UpdateRequiredView> {
                       const InlineNotice(
                         tone: AppTone.warning,
                         message:
-                            'Mağaza bağlantısı açılamadı. Lütfen uygulamayı '
-                            'mağazadan elle güncelleyin.',
+                            'İndirme bağlantısı açılamadı. Lütfen tarayıcıdan '
+                            'api.gudeteknoloji.com.tr adresine girip yeni sürümü indirin.',
                       ),
                     ],
                     if (hasUrl) ...[
@@ -226,6 +236,16 @@ class _SoftUpdateBannerState extends State<SoftUpdateBanner> {
   Future<void> _open() async {
     final url = widget.storeUrl;
     if (url == null) return;
+    if (widget.launcher == openStoreUrl &&
+        AndroidUpdateService.instance.isSupported &&
+        url.toLowerCase().endsWith('.apk')) {
+      await AndroidUpdateService.instance.downloadAndInstall(
+        context,
+        downloadUrl: url,
+        targetVersion: widget.latestVersion,
+      );
+      return;
+    }
     final ok = await _safeOpen(widget.launcher, url);
     if (!mounted) return;
     if (!ok) setState(() => _failed = true);
@@ -263,10 +283,10 @@ class _SoftUpdateBannerState extends State<SoftUpdateBanner> {
             const SizedBox(height: AppSpace.xs),
             Text(
               _failed || !hasUrl
-                  ? 'Uygulamayı mağazadan veya api.gudeteknoloji.com.tr adresinden güncelleyebilirsiniz.'
+                  ? 'Yeni sürümü api.gudeteknoloji.com.tr adresinden indirip kurabilirsiniz.'
                   : hasInstalled
-                  ? 'Mevcut sürümünüz ($installed) eski. Yeni özellikler ve düzeltmeler için güncelleyin.'
-                  : 'Yeni özellikler ve düzeltmeler için güncelleyin.',
+                  ? 'Mevcut sürümünüz ($installed) eski. Güncelle butonuna basarak yeni sürümü doğrudan indirip kurabilirsiniz.'
+                  : 'Yeni sürümü doğrudan indirip kurabilirsiniz.',
               style: th.bodySmall,
             ),
             const SizedBox(height: AppSpace.sm),

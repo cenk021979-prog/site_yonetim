@@ -49,7 +49,7 @@ Bu kurallar projede geliştirme yapılırken MUTLAKA ve İSTİSNASIZ olarak uygu
    - Gerekli tüm düzeltmeler, dosya yazımları, testler, migrasyonlar ve canlı sunucu dağıtımları doğrudan, tereddütsüz ve eksiksiz olarak icra edilecektir.
 
 10. **Git Yüklemeleri ve `.git/index` Bütünlüğü (Index Temizliği & Hata Engelleme):**
-    - Her Git commit / push (GitHub yüklemesi) işleminden önce `.git/index` dosyasının bütünlüğü doğrulanmalı; kilit (`.git/index.lock`) veya bozulma ihtimaline karşı index temizliği yapılmalı (`Remove-Item -Force .git\index; git reset`).
+    - Her Git commit / push (GitHub yüklemesi) işleminden önce `.git/index` dosyasının bütünlüğü doğrulanmalı; kilit (`.git/index.lock`) veya bozulma ihtimaline karşı index temizliği yapılmalı (Windows: `Remove-Item -Force .git\index; git reset`, macOS/Linux: `rm -f .git/index .git/index.lock && git reset`).
     - `fatal: .git/index: index file smaller than expected` hatasının oluşması kesinlikle engellenmeli; bozuk index tespit edildiğinde otomatik onarım uygulanarak VS Code ve Git işlemleri kesintisiz yürütülmelidir.
 
 11. **Dinamik QR & GM60 Güvenlik Aşamaları (Aşama 4, 5, 6, 7 Tamamlandı):**

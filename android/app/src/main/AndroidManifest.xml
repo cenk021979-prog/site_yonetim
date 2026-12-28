@@ -15,6 +15,7 @@
     <!-- Telefon bildirimi (Android 13+ çalışma zamanı izni): açılışta DEĞİL, Bildirim Tercihleri'nde bağlam
          içinde istenir. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
     <!--
         Güvenlik notları (M1):
@@ -129,6 +130,15 @@
             android:name="es.antonborri.home_widget.HomeWidgetBackgroundService"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
+        <provider
+            android:name=".ApkUpdateFileProvider"
+            android:authorities="${applicationId}.apk_updater.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/apk_update_paths" />
+        </provider>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

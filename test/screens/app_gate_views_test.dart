@@ -232,7 +232,7 @@ void main() {
       await t.tap(button);
       await t.pump();
       expect(opened, <Uri>[Uri.parse(_playUrl)]);
-      expect(find.textContaining('Mağaza bağlantısı açılamadı'), findsNothing);
+      expect(find.textContaining('İndirme bağlantısı açılamadı'), findsNothing);
     });
 
     testWidgets('URL yoksa düğme yok, genel yönerge görünür', (t) async {
@@ -241,7 +241,7 @@ void main() {
         const UpdateRequiredView(installedVersion: '1.0.0', minimumVersion: '2.0.0'),
       );
       expect(find.byType(ElevatedButton), findsNothing);
-      expect(find.textContaining('Google Play veya App Store'), findsOneWidget);
+      expect(find.textContaining('api.gudeteknoloji.com.tr'), findsOneWidget);
     });
 
     testWidgets('bağlantı açılamazsa elle güncelleme yönergesi çıkar (çökme yok)', (t) async {
@@ -256,7 +256,7 @@ void main() {
       );
       await t.tap(find.text('Güncelle'));
       await t.pump();
-      expect(find.textContaining('Mağaza bağlantısı açılamadı'), findsOneWidget);
+      expect(find.textContaining('İndirme bağlantısı açılamadı'), findsOneWidget);
       expect(t.takeException(), isNull);
     });
 
@@ -277,7 +277,7 @@ void main() {
       await t.tap(find.text('Güncelle'));
       await t.pump();
       expect(calls, 0);
-      expect(find.textContaining('Mağaza bağlantısı açılamadı'), findsOneWidget);
+      expect(find.textContaining('İndirme bağlantısı açılamadı'), findsOneWidget);
     });
 
     testWidgets('başlık anlamsal başlık; ikon rozeti dekoratif; tek AppCard', (t) async {

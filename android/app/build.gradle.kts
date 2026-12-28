@@ -54,7 +54,12 @@ android {
                     keystoreProperties.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
                         ?: throw GradleException("android/key.properties içinde '$name' eksik.")
 
-                val storePath = required("storeFile")
+                val rawStorePath = required("storeFile")
+                val storePath = if (rawStorePath.startsWith("~/") || rawStorePath.startsWith("~\\")) {
+                    System.getProperty("user.home") + rawStorePath.substring(1)
+                } else {
+                    rawStorePath
+                }
                 val store = file(storePath)
                 if (!store.exists()) {
                     throw GradleException(

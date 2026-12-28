@@ -5661,3 +5661,19 @@ Yeni kayıt olan veya daireye eklenen sakinlere kullanıcı adı atanırken `318
 - [ ] **208.1. `GET /public/app-config` sürüm bildirimi:** Canlı `https://api.gudeteknoloji.com.tr/public/app-config` yanıtında `latest_version: "1.0.10"` ve `update_url_android: "https://api.gudeteknoloji.com.tr/site_yonetim.apk"` değerlerinin döndüğünü doğrulayın.
 - [ ] **208.2. Android açılışta güncelleme uyarısı ve yönlendirme:** Eski sürüm kurulu Android telefonda uygulama açıldığında `Yeni sürüm hazır (1.0.10)` uyarı kartının göründüğünü, `Güncelle` düğmesinin `site_yonetim.apk` indirmesini başlattığını, Web tarayıcıda bu APK uyarısının çıkmadığını ve `320×640 ×2.0`, yatay ile koyu temada taşma olmadığını doğrulayın.
 - [ ] **208.3. Tüm güncelleme manifestleri ve cihaz OTA tutarlılığı:** `/api/android/version` (`1.0.10`, build `11`), `/api/windows/version` (`1.0.10`, build `11`), `/version.json` (`1.0.10`, build `11`), `/firmware/esp32-c3/manifest.json` (`5.0.1`) ve `/firmware/esp32-wroom/manifest.json` (`5.3.1`) manifestlerinin HTTP 200, BOM'suz JSON ve ikili SHA-256 değerleriyle birebir eşleştiğini doğrulayın.
+
+---
+
+## 209. Mağazasız (Doğrudan) Uygulama İçi APK Güncelleme (1.0.11+12, 2026-12-28)
+
+- [ ] **209.1. Uygulama içi indirme ve SHA-256 doğrulama:** Eski sürüm kurulu Android telefonda `Güncelle` butonuna basıldığında tarayıcıya/mağazaya gitmeden uygulama içinde indirme ilerleme penceresinin açıldığını ve SHA-256 bütünlük doğrulamasından geçtiğini doğrulayın.
+- [ ] **209.2. Bilinmeyen kaynak izni yönlendirmesi:** `Bilinmeyen uygulamaları yükle` izni kapalıysa pencerenin `"Kurulum İzni Gerekli"` mesajını, `"İzin Ayarını Aç"` ve `"Kurulumu Başlat"` düğmelerini gösterdiğini; izin verildikten sonra Android paket yükleyicisinin açıldığını doğrulayın.
+- [ ] **209.3. Tarayıcı yedek indirme ve mağaza metni temizliği:** Her aşamada `"Tarayıcı ile İndir"` düğmesinin `https://api.gudeteknoloji.com.tr/site_yonetim.apk` indirmesini başlattığını ve güncelleme ekranlarında Google Play / App Store / mağaza ifadesi kalmadığını doğrulayın.
+
+---
+
+## 210. macOS Geliştirme Ortamı Hazırlığı (2026-12-28)
+
+- [ ] **210.1. macOS Sandbox ağ izni:** `macos/Runner/DebugProfile.entitlements` ve `macos/Runner/Release.entitlements` dosyalarında `com.apple.security.network.client` anahtarının `true` olduğunu ve Mac'te uygulamanın API/MQTT bağlantısı kurabildiğini doğrulayın.
+- [ ] **210.2. Android keystore `~/` yolu desteği:** `android/key.properties` içinde `storeFile=~/site/_anahtarlar/siteyonetim-upload.jks` tanımlı iken `flutter build apk --release` komutunun imzalı paket ürettiğini doğrulayın.
+- [ ] **210.3. `deploy/macos_release.sh` güvenliği:** Mac'te `bash deploy/macos_release.sh` çalıştırıldığında AppleDouble (`._*`) dosyası oluşmadığını, canlıdaki `site_yonetim_windows.zip` ve `windows_version.json` dosyalarının korunduğunu ve `/public/app-config` + `/api/android/version` + `/site_yonetim.apk` uçlarının doğrulandığını teyit edin.

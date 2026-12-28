@@ -3,6 +3,7 @@ package tr.com.gudeteknoloji.siteyonetim
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -10,15 +11,19 @@ import android.net.Uri
 import android.media.AudioAttributes
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.annotation.NonNull
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "tr.com.gudeteknoloji.siteyonetim/wifi_helper"
     private val PUSH_CHANNEL = "tr.com.gudeteknoloji.siteyonetim/push"
     private val SHARE_CHANNEL = "tr.com.gudeteknoloji.siteyonetim/share_inbox"
+    private val APK_INSTALLER_CHANNEL = "tr.com.gudeteknoloji.siteyonetim/apk_installer"
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -90,6 +95,58 @@ class MainActivity : FlutterActivity() {
                 "clear" -> {
                     ShareInbox.clear(applicationContext)
                     result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // Mağazasız doğrudan APK kurulum köprüsü (FileProvider + bilinmeyen kaynak izni).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APK_INSTALLER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "canInstallPackages" -> {
+                    val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        packageManager.canRequestPackageInstalls()
+                    result.success(allowed)
+                }
+                "openInstallPermissionSettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                            data = Uri.parse("package:$packageName")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                    }
+                    result.success(true)
+                }
+                "installApk" -> {
+                    val path = call.argument<String>("path")?.trim()
+                    if (path.isNullOrEmpty()) {
+                        result.error("INVALID_PATH", "APK yolu boş.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val allowedDir = File(cacheDir, "apk_updates").canonicalFile
+                        val apkFile = File(path).canonicalFile
+                        val insideAllowed = apkFile.path.startsWith(allowedDir.path + File.separator)
+                        if (!insideAllowed || !apkFile.exists() || !apkFile.isFile) {
+                            result.error("INVALID_PATH", "APK dosyası bulunamadı veya izinli dizin dışında.", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.apk_updater.fileprovider",
+                            apkFile
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_FAILED", e.message, null)
+                    }
                 }
                 else -> result.notImplemented()
             }
