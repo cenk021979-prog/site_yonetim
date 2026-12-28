@@ -205,11 +205,13 @@ class SoftUpdateBanner extends StatefulWidget {
     super.key,
     required this.latestVersion,
     required this.onDismiss,
+    this.installedVersion,
     this.storeUrl,
     this.launcher = openStoreUrl,
   });
 
   final String latestVersion;
+  final String? installedVersion;
   final VoidCallback onDismiss;
   final String? storeUrl;
   final StoreLauncher launcher;
@@ -233,24 +235,37 @@ class _SoftUpdateBannerState extends State<SoftUpdateBanner> {
   Widget build(BuildContext context) {
     final th = Theme.of(context).textTheme;
     final hasUrl = widget.storeUrl != null;
+    final installed = widget.installedVersion?.trim();
+    final hasInstalled = installed != null && installed.isNotEmpty;
     return Semantics(
       container: true,
       liveRegion: true,
       child: AppCard(
         level: 3,
+        tone: AppTone.primary,
         padding: const EdgeInsets.all(AppSpace.md),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Yeni sürüm hazır (${widget.latestVersion})',
-              style: th.titleSmall,
+            Row(
+              children: [
+                const Icon(Icons.system_update_rounded, size: 20),
+                const SizedBox(width: AppSpace.sm),
+                Expanded(
+                  child: Text(
+                    'Yeni sürüm hazır (${widget.latestVersion})',
+                    style: th.titleSmall,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: AppSpace.xs),
             Text(
               _failed || !hasUrl
-                  ? 'Uygulamayı mağazadan güncelleyebilirsiniz.'
+                  ? 'Uygulamayı mağazadan veya api.gudeteknoloji.com.tr adresinden güncelleyebilirsiniz.'
+                  : hasInstalled
+                  ? 'Mevcut sürümünüz ($installed) eski. Yeni özellikler ve düzeltmeler için güncelleyin.'
                   : 'Yeni özellikler ve düzeltmeler için güncelleyin.',
               style: th.bodySmall,
             ),

@@ -297,6 +297,27 @@ if (fs.existsSync(webBuildPath)) {
     });
   });
 
+  // Android sürüm manifesti (Sürüm kontrolü ve indirme yönlendirmesi için)
+  app.get(['/api/android/version', '/download/android/version.json', '/download/android/manifest.json'], (req, res) => {
+    const manifestPath = path.join(webBuildPath, 'android_version.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.json(data);
+      } catch (e) {}
+    }
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.json({
+      version: '1.0.0',
+      build_number: 1,
+      download_url: '/site_yonetim.apk',
+      mandatory: false,
+      release_date: new Date().toISOString(),
+      notes: 'Site ve Toplu Yasam Yonetim Sistemi Android Uygulamasi'
+    });
+  });
+
   // Android APK dogrudan indirme uc noktasi (resmi native uygulamayi dogrudan indirir)
   app.get(['/download/app', '/download/site_yonetim.apk', '/site_yonetim.apk'], (req, res, next) => {
     const apkPath = path.join(webBuildPath, 'site_yonetim.apk');
@@ -309,7 +330,7 @@ if (fs.existsSync(webBuildPath)) {
     next();
   });
   // Giriş dosyaları her açılışta yeniden doğrulanır (ETag ile 304): yeni sürüm tarayıcı önbelleğinde 1 saat beklemesin.
-  const WEB_ENTRY_FILES = new Set(['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'flutter_service_worker.js', 'flutter.js', 'version.json', 'manifest.json']);
+  const WEB_ENTRY_FILES = new Set(['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'flutter_service_worker.js', 'flutter.js', 'version.json', 'manifest.json', 'android_version.json', 'windows_version.json']);
   app.use(express.static(webBuildPath, { maxAge: '1h', setHeaders: (res, filePath) => {
     if (WEB_ENTRY_FILES.has(path.basename(filePath))) {
       res.setHeader('Cache-Control', 'no-cache');

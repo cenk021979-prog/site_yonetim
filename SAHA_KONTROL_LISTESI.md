@@ -5653,3 +5653,11 @@ Yeni kayıt olan veya daireye eklenen sakinlere kullanıcı adı atanırken `318
 - [ ] **207.1. Canlı `JWT_EXPIRES_IN=90d` ayarı:** Yeni girişte dönen JWT'nin `exp - iat` farkının 90 gün (`7776000` sn) olduğunu ve `GET /health` yanıtının sağlıklı kaldığını doğrulayın.
 - [ ] **207.2. Sessiz oturum yenileme (`GET /me`):** Kalan süresi yarı ömrün altına düşmüş geçerli bir token ile `GET /me` çağrıldığında `200 OK`, `Cache-Control: no-store` ve yeni `token` (aynı `sub` ve `pv`) döndüğünü; mobil/web istemcinin yeni token'ı güvenli depoya kaydedip kullanıcıyı oturumdan düşürmediğini; taze tokenlarda `token` alanı dönmediğini; `must_change_password = TRUE` veya deneme hesaplarında yenileme yapılmadığını doğrulayın.
 - [ ] **207.3. Kullanıcı adında boşluk ve tire → nokta toleransı (`POST /auth/login`):** `tuncay.dalkiran` yerine `tuncay dalkiran` veya `Tuncay  Dalkıran`, `sukru.su.deposu` yerine `Şükrü - Su Deposu` yazarak giriş yapılabildiğini; `@` içeren e-posta girdilerinde ve yanlış şifre denemelerinde güvenlik/401 davranışının korunduğunu doğrulayın.
+
+---
+
+## 208. Tüm Platform Sürüm Manifestleri ve Mobil Güncelleme Uyarısı (1.0.10+11, 2026-12-28)
+
+- [ ] **208.1. `GET /public/app-config` sürüm bildirimi:** Canlı `https://api.gudeteknoloji.com.tr/public/app-config` yanıtında `latest_version: "1.0.10"` ve `update_url_android: "https://api.gudeteknoloji.com.tr/site_yonetim.apk"` değerlerinin döndüğünü doğrulayın.
+- [ ] **208.2. Android açılışta güncelleme uyarısı ve yönlendirme:** Eski sürüm kurulu Android telefonda uygulama açıldığında `Yeni sürüm hazır (1.0.10)` uyarı kartının göründüğünü, `Güncelle` düğmesinin `site_yonetim.apk` indirmesini başlattığını, Web tarayıcıda bu APK uyarısının çıkmadığını ve `320×640 ×2.0`, yatay ile koyu temada taşma olmadığını doğrulayın.
+- [ ] **208.3. Tüm güncelleme manifestleri ve cihaz OTA tutarlılığı:** `/api/android/version` (`1.0.10`, build `11`), `/api/windows/version` (`1.0.10`, build `11`), `/version.json` (`1.0.10`, build `11`), `/firmware/esp32-c3/manifest.json` (`5.0.1`) ve `/firmware/esp32-wroom/manifest.json` (`5.3.1`) manifestlerinin HTTP 200, BOM'suz JSON ve ikili SHA-256 değerleriyle birebir eşleştiğini doğrulayın.

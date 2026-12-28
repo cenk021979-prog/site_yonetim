@@ -463,11 +463,12 @@ class _AppGateState extends State<AppGate> with WidgetsBindingObserver {
         onCancel: _entryMode ? _cancelOperatorLogin : null,
       );
     }
-    if (!decision.blocked) {
+    if (!decision.blocked && !kIsWeb) {
       final version = decision.softUpdateVersion;
       if (version != null && _dismissedLatest != version) {
         return SoftUpdateBanner(
           latestVersion: version,
+          installedVersion: _installed?.version,
           storeUrl: decision.storeUrl,
           launcher: widget.launcher,
           onDismiss: () => _dismissSoft(version),
