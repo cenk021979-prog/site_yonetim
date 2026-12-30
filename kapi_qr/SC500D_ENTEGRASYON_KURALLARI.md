@@ -174,3 +174,21 @@ Sistem aşağıdaki 3 modun **tamamında** veri kaybetmeden ve kapı erişimini 
   * SC500D'nin dahili kullanıcı hafızasını her açılışta temizleyip (`cleanuser`) baştan yüklemeye çalışma — elektrik kesintisinde PC açılana kadar kapı kilitli kalır; daima `sync_version` tabanlı delta senkronizasyon kullan.
   * `sendlog` kayıtlarını diske commit etmeden cihaza `result: true` ACK dönme.
   * `sendlog` ACK yanıtında `logindex` alanını geri yansıtma (bazı firmware sürümlerinde sonsuz tekrar döngüsüne neden olur).
+
+---
+
+## 7. Flutter Entegrasyon ve Yerel Köprü API Özeti
+
+Yerel köprü (`kapi_qr/sc500_server`) Flutter (Android, iOS, Web, Windows Desktop) istemcileri için aşağıdaki hazır standartları sağlar:
+
+* **CORS & HTTP Metotları:** Tüm `/api/*` yanıtlarında CORS başlıkları, `OPTIONS` (204) preflight ve `GET/POST/PUT/PATCH/DELETE` desteği aktiftir.
+* **Tip Güvenliği (Dart Null-Safety):** Tüm boolean alanlar (`online`, `enabled`, `deleted`, `qr_enabled`, `has_photo`, `has_card`, `has_pin`, `active`, `synced`) gerçek JSON `bool` döner; tüm `/api/*` hataları daima yapılandırılmış JSON (`{"ok": false, "error": "...", "code": "..."}`) olarak döner.
+* **Temel REST + Canlı Akış Uçları:**
+  * `GET /api/health` — Bağlantı ve online cihaz kontrolü (her zaman açık).
+  * `GET /api/devices`, `GET /api/users`, `GET /api/users/detail?enrollid=...`, `GET /api/qrcodes`, `GET /api/events?limit=50&enrollid=...&kind=...&since_id=...`
+  * `GET /api/stream` — Gerçek zamanlı Server-Sent Events (SSE) olay akışı (`event: access_event`, 15 sn keepalive).
+  * `GET /api/qr/png?text=...&scale=8` — Flutter `Image.network` uyumlu native PNG QR üretimi.
+  * `POST /api/opendoor` — Kapı rölesi tetikleme.
+* **İnternetsiz 30 Saniyelik Dinamik QR (TOTP-HMAC):** `GUDE30|<enrollid>|<floor(unix_sec/30)>|<HMAC_SHA256_12>` formatı hem Python (`qr_auth.py`) hem saf Dart (`flutter_sdk/gude_offline_qr.dart`) tarafında bit-bit eşleşir.
+* **Opsiyonel Yerel API Koruması:** `config.json` içinde `local_api_key` tanımlanırsa `/api/*` istekleri `Authorization: Bearer <KEY>`, `X-Api-Key: <KEY>` veya `?api_key=<KEY>` ile doğrulanır.
+* **Hazır Dart SDK:** `kapi_qr/sc500_server/flutter_sdk/` (`models.dart`, `gude_sc500_client.dart`, `gude_offline_qr.dart`, `FLUTTER_ENTEGRASYON.md`).

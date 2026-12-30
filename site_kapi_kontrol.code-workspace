@@ -7,6 +7,10 @@
     {
       "name": "cihaz_kontrol",
       "path": "cihaz_kontrol"
+    },
+    {
+      "name": "kapi_qr",
+      "path": "kapi_qr"
     }
   ],
   "settings": {
