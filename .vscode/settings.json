@@ -2,8 +2,11 @@
   "C_Cpp.default.configurationProvider": "platformio.platformio-ide",
   "C_Cpp.intelliSenseEngine": "disabled",
   "platformio-ide.autoRebuildAutocompleteIndex": false,
-  "python.defaultInterpreterPath": "${workspaceFolder}\\company_qr_tool\\.venv\\Scripts\\python.exe",
+  "python.defaultInterpreterPath": "${workspaceFolder}/company_qr_tool/.venv/Scripts/python.exe",
   "python.terminal.activateEnvironment": true,
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}/kapi_qr/sc500_server"
+  ],
   "python.analysis.typeCheckingMode": "off",
   "dart.analysisExcludedFolders": [
     ".claude",
@@ -25,7 +28,8 @@
     "cihaz_kontrol",
     "ekran_yazilimi",
     "deploy",
-    "docs"
+    "docs",
+    "kapi_qr/sc500_server/.venv"
   ],
   "files.watcherExclude": {
     "**/.git/**": true,
@@ -41,7 +45,9 @@
     "**/tools/**": true,
     "**/cihaz_dene/**": true,
     "**/cihaz_kontrol/**": true,
-    "**/ekran_yazilimi/**": true
+    "**/ekran_yazilimi/**": true,
+    "**/kapi_qr/sc500_server/.venv/**": true,
+    "**/company_qr_tool/.venv/**": true
   },
   "search.exclude": {
     "**/node_modules": true,
@@ -49,10 +55,12 @@
     "**/.dart_tool": true,
     "**/.pio": true,
     "**/plaka_vidolar": true,
-    "**/company_qr_tool/.venv": true
+    "**/company_qr_tool/.venv": true,
+    "**/kapi_qr/sc500_server/.venv": true
   },
   "git.autorefresh": true,
   "git.autoFetch": false,
   "git.openRepositoryInParentFolders": "never",
-  "java.configuration.updateBuildConfiguration": "interactive"
+  "java.configuration.updateBuildConfiguration": "interactive",
+  "java.jdt.ls.java.home": "C:\\Users\\technopc\\dev\\jdk-17"
 }

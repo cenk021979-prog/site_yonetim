@@ -118,6 +118,7 @@ import 'package:site_kapi_kontrol/ui/pages/qr_scan_page.dart';
 import 'package:site_kapi_kontrol/ui/pages/wifi_provision_page.dart';
 
 import 'package:site_kapi_kontrol/ui/views/bluetooth_wifi_view.dart';
+import 'package:site_kapi_kontrol/ui/views/nfc_card_reader_view.dart';
 
 import 'package:site_kapi_kontrol/ui/views/company_devices_view.dart';
 import 'package:site_kapi_kontrol/ui/views/super_user_dashboard_view.dart';
@@ -452,6 +453,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       GlobalKey<PlatformSettingsViewState>();
   final GlobalKey<ClientErrorsViewState> _clientErrorsKey =
       GlobalKey<ClientErrorsViewState>();
+  final GlobalKey<NfcCardReaderViewState> _nfcCardReaderKey =
+      GlobalKey<NfcCardReaderViewState>();
   final GlobalKey<PeopleViewState> _peopleViewKey =
       GlobalKey<PeopleViewState>();
   final GlobalKey<AnnouncementsViewState> _announcementsKey =
@@ -2850,6 +2853,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (item == SirketMenuItem.sayaclar) {
       return _canAccessMeters(role);
+    }
+    // NFC Kart Okuyucu: yalnızca süper kullanıcı erişebilir (fail-closed).
+    if (item == SirketMenuItem.nfcKartOkuyucu) {
+      return role == UserRole.superUser;
     }
 
     switch (role) {
@@ -6626,6 +6633,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       case SirketMenuItem.bluetoothWifiKur:
       case SirketMenuItem.profilim:
         break;
+      case SirketMenuItem.nfcKartOkuyucu:
+        await _nfcCardReaderKey.currentState?.reload();
+        break;
     }
     // Modül isteği çekip yenilemeyi BEKLETMEZ: arka planda biter (yavaş ağda gösterge takılmaz);
     // sonuç gelince ModuleAccess dinleyicileri menüyü/paneli tazeler.
@@ -8557,6 +8567,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       case SirketMenuItem.bluetoothWifiKur:
         return BluetoothWifiView(onOpenWifiProvision: _openWifiProvision);
+
+      case SirketMenuItem.nfcKartOkuyucu:
+        return NfcCardReaderView(key: _nfcCardReaderKey);
 
       case SirketMenuItem.abonelikTalepleri:
         return SubscriptionRequestsView(

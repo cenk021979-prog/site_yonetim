@@ -1,0 +1,11 @@
+name: gude_sc500_sdk
+description: Modular Dart/Flutter client & offline 30s TOTP-HMAC QR SDK for SC500D Local Bridge.
+version: 1.0.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  http: ^1.2.2
+  crypto: ^3.0.6

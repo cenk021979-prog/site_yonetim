@@ -758,6 +758,13 @@ class SuperUserDashboardViewState extends State<SuperUserDashboardView> {
                   maxWidth: maxWidth,
                   onTap: () => widget.onNavigate?.call(SirketMenuItem.bluetoothWifiKur),
                 ),
+                _buildActionPill(
+                  p: p,
+                  icon: Icons.nfc_rounded,
+                  label: 'NFC Kart Okuyucu',
+                  maxWidth: maxWidth,
+                  onTap: () => widget.onNavigate?.call(SirketMenuItem.nfcKartOkuyucu),
+                ),
               ],
             ),
           ],

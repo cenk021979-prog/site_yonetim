@@ -50,6 +50,7 @@ const Map<SirketMenuItem, SirketMenuGroup> _expected = <SirketMenuItem, SirketMe
   SirketMenuItem.cihazEkle: SirketMenuGroup.ayarlar,
   SirketMenuItem.kayitliCihazlar: SirketMenuGroup.ayarlar,
   SirketMenuItem.bluetoothWifiKur: SirketMenuGroup.ayarlar,
+  SirketMenuItem.nfcKartOkuyucu: SirketMenuGroup.ayarlar,
   SirketMenuItem.moduller: SirketMenuGroup.ayarlar,
   SirketMenuItem.modulGelistirme: SirketMenuGroup.ayarlar,
   SirketMenuItem.devreyeAlinanModuller: SirketMenuGroup.ayarlar,

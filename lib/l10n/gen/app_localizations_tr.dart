@@ -279,6 +279,9 @@ class AppLocalizationsTr extends AppLocalizations {
   String get menuBluetoothWifiSetup => 'Bluetooth ile Wi-Fi Kur';
 
   @override
+  String get menuNfcCardReader => 'NFC Kart Okuyucu';
+
+  @override
   String get menuModules => 'Modül Yönetimi(Siteye Göre)';
 
   @override

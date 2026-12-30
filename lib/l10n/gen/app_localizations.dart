@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -625,6 +622,12 @@ abstract class AppLocalizations {
   /// In tr, this message translates to:
   /// **'Bluetooth ile Wi-Fi Kur'**
   String get menuBluetoothWifiSetup;
+
+  /// No description provided for @menuNfcCardReader.
+  ///
+  /// In tr, this message translates to:
+  /// **'NFC Kart Okuyucu'**
+  String get menuNfcCardReader;
 
   /// No description provided for @menuModules.
   ///

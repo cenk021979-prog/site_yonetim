@@ -156,7 +156,8 @@ void main() {
     final visibleItems = YanMenu.visibleItems(role: UserRole.superUser);
     expect(visibleItems.contains(SirketMenuItem.katilimVeKurulum), isFalse);
     expect(visibleItems.contains(SirketMenuItem.yeniSite), isFalse);
-    expect(visibleItems.length, 14);
+    expect(visibleItems.length, 15);
+    expect(visibleItems.contains(SirketMenuItem.nfcKartOkuyucu), isTrue);
     expect(visibleItems.contains(SirketMenuItem.kullaniciYonetimi), isTrue);
     expect(visibleItems.contains(SirketMenuItem.modulGelistirme), isTrue);
     expect(visibleItems.contains(SirketMenuItem.kayitliCihazlar), isTrue);
@@ -187,6 +188,7 @@ void main() {
     expect(find.descendant(of: drawer, matching: find.text('Kullanıcı Yönetimi')), findsOneWidget);
     expect(find.descendant(of: drawer, matching: find.text('Siteye Göre Kişilerin Yönetimi')), findsOneWidget);
     expect(find.descendant(of: drawer, matching: find.text('Tüm Kullanıcı Yönetimi')), findsOneWidget);
+    expect(find.descendant(of: drawer, matching: find.text('NFC Kart Okuyucu')), findsOneWidget);
     expect(find.descendant(of: drawer, matching: find.text('Daire Sakinleri')), findsNothing);
     expect(find.descendant(of: drawer, matching: find.text('Yardım ve Destek')), findsNothing);
     expect(find.descendant(of: drawer, matching: find.text('Geri bildirim')), findsNothing);

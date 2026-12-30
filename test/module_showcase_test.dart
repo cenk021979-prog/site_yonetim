@@ -110,6 +110,7 @@ void main() {
         SirketMenuItem.profilim,
         SirketMenuItem.ellerSerbest,
         SirketMenuItem.bluetoothWifiKur,
+        SirketMenuItem.nfcKartOkuyucu,
         SirketMenuItem.denetimKaydi,
         SirketMenuItem.islemKayitlari,
         SirketMenuItem.platformAyarlari,

@@ -126,6 +126,8 @@ tools/demo_seed/out/
 /work/
 
 # SC500D Yerel Sunucu (kapi_qr): sanal ortam, yerel DB, canli fotograflar, gizli config ve uretici SDK ikilileri
+**/.venv/
+**/__pycache__/
 /kapi_qr/sc500_server/.venv/
 /kapi_qr/sc500_server/__pycache__/
 /kapi_qr/sc500_server/*.db

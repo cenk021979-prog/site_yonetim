@@ -19,8 +19,8 @@ pluginManagement {
 
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
-    id("com.android.application") version "8.11.1" apply false
-    id("org.jetbrains.kotlin.android") version "2.3.20" apply false
+    id("com.android.application") version "9.3.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.4.20" apply false
     // Telefon bildirimi (Firebase): yalnız sürüm burada; app/build.gradle.kts eklentiyi KOŞULLU uygular.
     id("com.google.gms.google-services") version "4.5.0" apply false
 }

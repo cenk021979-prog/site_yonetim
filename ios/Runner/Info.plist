@@ -50,6 +50,8 @@
 	<string>Kurulmamış cihaza Bluetooth ile bağlanıp Wi-Fi ayarı yapmak için Bluetooth kullanılır.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Kapı yanında olup olmadığınızı doğrulamak ve güvenli QR kod oluşturmak için konum izni gereklidir.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Geçiş kontrol kartlarının NFC kimlik numarasını (UID) okumak için NFC okuyucu kullanılır.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

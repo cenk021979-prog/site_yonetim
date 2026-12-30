@@ -43,6 +43,9 @@ enum SirketMenuItem {
   kayitliCihazlar,
   bluetoothWifiKur,
 
+  /// NFC kart ID (UID) okuyucu ve dönüştürücü (yalnız süper kullanıcı).
+  nfcKartOkuyucu,
+
   /// Platform modül sistemi: site başına modül açma/kapama (süper kullanıcı + site yöneticisi).
   moduller,
 
@@ -284,7 +287,8 @@ SirketMenuGroup menuGroupOf(SirketMenuItem item, [UserRole? role]) {
         item == SirketMenuItem.modulTalepleri ||
         item == SirketMenuItem.siteBasvurulari ||
         item == SirketMenuItem.kayitliCihazlar ||
-        item == SirketMenuItem.bluetoothWifiKur) {
+        item == SirketMenuItem.bluetoothWifiKur ||
+        item == SirketMenuItem.nfcKartOkuyucu) {
       return SirketMenuGroup.anaSayfa;
     }
     if (item == SirketMenuItem.profilim ||
@@ -339,6 +343,7 @@ SirketMenuGroup menuGroupOf(SirketMenuItem item, [UserRole? role]) {
       SirketMenuItem.cihazEkle ||
       SirketMenuItem.kayitliCihazlar ||
       SirketMenuItem.bluetoothWifiKur ||
+      SirketMenuItem.nfcKartOkuyucu ||
       SirketMenuItem.moduller ||
       SirketMenuItem.modulGelistirme ||
       SirketMenuItem.devreyeAlinanModuller ||
@@ -762,6 +767,7 @@ class YanMenu extends StatelessWidget {
         SirketMenuItem.siteBasvurulari,
         SirketMenuItem.kayitliCihazlar,
         SirketMenuItem.bluetoothWifiKur,
+        SirketMenuItem.nfcKartOkuyucu,
       ];
 
       for (final item in superUserDirectItems) {
@@ -1765,6 +1771,7 @@ List<SirketMenuItem> _itemsForRole(
         SirketMenuItem.siteBasvurulari,
         SirketMenuItem.kayitliCihazlar,
         SirketMenuItem.bluetoothWifiKur,
+        SirketMenuItem.nfcKartOkuyucu,
         SirketMenuItem.profilim,
         SirketMenuItem.denetimKaydi,
         SirketMenuItem.platformAyarlari,
@@ -1845,6 +1852,8 @@ String _titleForItem(SirketMenuItem item, [UserRole? role, BuildContext? context
         return l.menuRegisteredDevices;
       case SirketMenuItem.bluetoothWifiKur:
         return l.menuBluetoothWifiSetup;
+      case SirketMenuItem.nfcKartOkuyucu:
+        return l.menuNfcCardReader;
       case SirketMenuItem.moduller:
         return 'Modül Yönetimi(Siteye Göre)';
       case SirketMenuItem.modulGelistirme:
@@ -1956,6 +1965,8 @@ String _titleForItem(SirketMenuItem item, [UserRole? role, BuildContext? context
       return 'Kayıtlı Cihazlar';
     case SirketMenuItem.bluetoothWifiKur:
       return 'Bluetooth ile Wi-Fi Kur';
+    case SirketMenuItem.nfcKartOkuyucu:
+      return 'NFC Kart Okuyucu';
     case SirketMenuItem.moduller:
       return 'Modül Yönetimi(Siteye Göre)';
     case SirketMenuItem.modulGelistirme:
@@ -2065,6 +2076,8 @@ IconData _iconForItem(SirketMenuItem item) {
       return PhosphorIconsRegular.devices;
     case SirketMenuItem.bluetoothWifiKur:
       return PhosphorIconsRegular.bluetooth;
+    case SirketMenuItem.nfcKartOkuyucu:
+      return PhosphorIconsRegular.contactlessPayment;
     case SirketMenuItem.moduller:
       return PhosphorIconsRegular.puzzlePiece;
     case SirketMenuItem.modulGelistirme:

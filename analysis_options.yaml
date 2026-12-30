@@ -21,6 +21,8 @@ analyzer:
     - ekran_yazilimi/**
     - deploy/**
     - docs/**
+    - kapi_qr/sc500_server/.venv/**
+    - kapi_qr/sc500_server/flutter_sdk/.dart_tool/**
 include: package:flutter_lints/flutter.yaml
 
 linter:

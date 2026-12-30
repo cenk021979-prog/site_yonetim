@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val APK_INSTALLER_CHANNEL = "tr.com.gudeteknoloji.siteyonetim/apk_installer"
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var nfcReaderBridge: NfcReaderBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -180,6 +181,8 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        nfcReaderBridge = NfcReaderBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+
         acquireLocks()
     }
 
@@ -230,9 +233,11 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         acquireLocks()
+        nfcReaderBridge?.onResume()
     }
 
     override fun onPause() {
+        nfcReaderBridge?.onPause()
         releaseLocks()
         super.onPause()
     }
@@ -288,6 +293,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        nfcReaderBridge?.onDestroy()
+        nfcReaderBridge = null
         releaseLocks()
         unbind()
         super.onDestroy()

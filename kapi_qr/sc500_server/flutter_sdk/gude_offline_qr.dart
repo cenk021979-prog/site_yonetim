@@ -4,7 +4,7 @@ import 'models.dart';
 
 /// Pure-Dart offline 30-second rotating QR generator.
 /// Matches Python `qr_auth.py:generate_totp_qr` byte-for-byte:
-///   <PREFIX>30|<enrollid>|<floor(unix_sec / 30)>|<HMAC_SHA256_HEX_12>
+///   `<PREFIX>30|<enrollid>|<floor(unix_sec / 30)>|<HMAC_SHA256_HEX_12>`
 ///
 /// Works 100% offline on the resident's phone (e.g., underground parking)
 /// and is validated instantaneously by the security-booth Local Server.

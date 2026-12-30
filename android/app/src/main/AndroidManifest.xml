@@ -16,6 +16,9 @@
          içinde istenir. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- Süper kullanıcı NFC kart ID okuyucusu (cihazda NFC yoksa kurulum engellenmez). -->
+    <uses-permission android:name="android.permission.NFC"/>
+    <uses-feature android:name="android.hardware.nfc" android:required="false"/>
 
     <!--
         Güvenlik notları (M1):

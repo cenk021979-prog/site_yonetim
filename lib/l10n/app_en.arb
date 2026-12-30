@@ -88,6 +88,7 @@
   "menuRegisteredDevices": "Registered Devices",
   "menuCompanyInventory": "Company Device Inventory",
   "menuBluetoothWifiSetup": "Setup Wi-Fi via Bluetooth",
+  "menuNfcCardReader": "NFC Card Reader",
   "menuModules": "Modules",
   "menuAuditLog": "Audit Log",
   "menuOperationLogs": "Operation Logs",
