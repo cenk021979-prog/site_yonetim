@@ -1,0 +1,674 @@
+import asyncio
+import base64
+import csv
+import io
+import json
+import mimetypes
+import queue
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+import segno
+
+from config import BridgeConfig, save_config
+from qr_auth import generate_signed_offline_qr, generate_totp_qr
+from remote_bridge import RemoteCloudBridge
+from sc500_ws import SC500WebSocketManager
+from storage import BridgeStorage, now_str
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_PATH = STATIC_DIR / "index.html"
+
+
+class DashboardServer:
+    def __init__(
+        self,
+        cfg: BridgeConfig,
+        storage: BridgeStorage,
+        sc500_mgr: SC500WebSocketManager,
+        remote_bridge: RemoteCloudBridge,
+    ):
+        self.cfg = cfg
+        self.storage = storage
+        self.sc500 = sc500_mgr
+        self.remote = remote_bridge
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._sse_lock = threading.Lock()
+        self._sse_subscribers: set[queue.Queue] = set()
+        self.storage.on_event = self._broadcast_sse_event
+
+    def _broadcast_sse_event(self, ev: dict):
+        with self._sse_lock:
+            subs = list(self._sse_subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(ev)
+            except queue.Full:
+                pass
+
+    @staticmethod
+    def _serialize_user(u: dict, stats: dict | None = None) -> dict:
+        out = dict(u)
+        out["has_photo"] = bool(out.pop("photo_b64", ""))
+        out["has_card"] = bool(out.get("card_no"))
+        out["has_pin"] = bool(out.get("pin"))
+        out["enabled"] = bool(out.get("enabled", 1))
+        out["deleted"] = bool(out.get("deleted", 0))
+        out["qr_enabled"] = bool(out.get("qr_enabled", 1))
+        if stats is not None:
+            out["access_count"] = int(stats.get("count", 0))
+            out["last_access_at"] = str(stats.get("last_at", "") or "")
+        return out
+
+    def _run_coro(self, coro, timeout: float = 30.0):
+        fut = asyncio.run_coroutine_threadsafe(coro, self.sc500.loop)
+        return fut.result(timeout=timeout)
+
+    def _resolve_sn(self, sn: str) -> str:
+        s = (sn or "").strip()
+        if s:
+            return s
+        if len(self.sc500.sessions) == 1:
+            return next(iter(self.sc500.sessions.keys()))
+        return ""
+
+    def start(self):
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _add_cors_headers(self):
+                self.send_header("Access-Control-Allow-Origin", parent.cfg.cors_allowed_origins or "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key, Accept")
+                self.send_header("Access-Control-Max-Age", "86400")
+
+            def _check_api_auth(self, parsed_qs: dict) -> bool:
+                required = (parent.cfg.local_api_key or "").strip()
+                if not required:
+                    return True
+                auth = self.headers.get("Authorization", "")
+                if auth.startswith("Bearer ") and auth[7:].strip() == required:
+                    return True
+                if self.headers.get("X-Api-Key", "").strip() == required:
+                    return True
+                if (parsed_qs.get("api_key") or [""])[0].strip() == required:
+                    return True
+                self._send_json(401, {"ok": False, "error": "Unauthorized: invalid API key", "code": "UNAUTHORIZED"})
+                return False
+
+            def send_error(self, code, message=None, explain=None):
+                if (self.path or "").startswith("/api/"):
+                    self._send_json(code, {"ok": False, "error": message or "HTTP Error", "code": f"HTTP_{code}"})
+                else:
+                    super().send_error(code, message, explain)
+
+            def do_OPTIONS(self):
+                self.send_response(204)
+                self._add_cors_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_PUT(self):
+                self.do_POST()
+
+            def do_PATCH(self):
+                self.do_POST()
+
+            def _send_bytes(self, code: int, body: bytes, content_type: str, extra_headers: dict | None = None):
+                self.send_response(code)
+                self._add_cors_headers()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Connection", "close")
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_json(self, code: int, obj: dict):
+                body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self._send_bytes(code, body, "application/json; charset=utf-8")
+
+            def _read_json(self) -> dict:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0:
+                    return {}
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def do_GET(self):
+                try:
+                    self._handle_get()
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._send_json(400, {"ok": False, "error": f"Bad request: {exc}", "code": "BAD_REQUEST"})
+                except TimeoutError:
+                    self._send_json(504, {"ok": False, "error": "Cihaz yanit vermedi (timeout)", "code": "TIMEOUT"})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc), "code": "INTERNAL_ERROR"})
+
+            def _handle_get(self):
+                parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+
+                if parsed.path.startswith("/api/") and parsed.path != "/api/health":
+                    if not self._check_api_auth(qs):
+                        return
+
+                if parsed.path == "/" or parsed.path == "/index.html":
+                    html = INDEX_PATH.read_bytes()
+                    self._send_bytes(200, html, "text/html; charset=utf-8")
+
+                elif parsed.path.startswith("/static/"):
+                    rel = unquote(parsed.path[len("/static/"):]).lstrip("/")
+                    target = (STATIC_DIR / rel).resolve()
+                    try:
+                        target.relative_to(STATIC_DIR.resolve())
+                    except ValueError:
+                        self._send_json(403, {"ok": False, "error": "Forbidden"})
+                        return
+                    if target.is_file():
+                        ctype, _ = mimetypes.guess_type(str(target))
+                        if target.suffix == ".js":
+                            ctype = "application/javascript; charset=utf-8"
+                        elif target.suffix == ".css":
+                            ctype = "text/css; charset=utf-8"
+                        elif not ctype:
+                            ctype = "application/octet-stream"
+                        self._send_bytes(200, target.read_bytes(), ctype)
+                    else:
+                        self._send_json(404, {"ok": False, "error": "Static asset not found"})
+
+                elif parsed.path.startswith("/photos/"):
+                    fname = Path(unquote(parsed.path[len("/photos/"):])).name
+                    fpath = Path(parent.cfg.photos_dir) / fname
+                    if fpath.is_file():
+                        self._send_bytes(200, fpath.read_bytes(), "image/jpeg")
+                    else:
+                        self._send_json(404, {"ok": False, "error": "Photo not found"})
+
+                elif parsed.path == "/api/qr/svg":
+                    text = (qs.get("text") or [""])[0]
+                    if not text:
+                        self._send_json(400, {"ok": False, "error": "text gerekli"})
+                        return
+                    qr = segno.make(text, error="m")
+                    buf = io.BytesIO()
+                    qr.save(buf, kind="svg", scale=6, border=2, dark="#0f172a", light="#ffffff")
+                    self._send_bytes(200, buf.getvalue(), "image/svg+xml; charset=utf-8")
+
+                elif parsed.path == "/api/qr/png":
+                    text = (qs.get("text") or [""])[0]
+                    if not text:
+                        self._send_json(400, {"ok": False, "error": "text gerekli"})
+                        return
+                    scale = max(2, min(20, int((qs.get("scale") or ["8"])[0])))
+                    qr = segno.make(text, error="m")
+                    buf = io.BytesIO()
+                    qr.save(buf, kind="png", scale=scale, border=2, dark="#0f172a", light="#ffffff")
+                    self._send_bytes(200, buf.getvalue(), "image/png")
+
+                elif parsed.path == "/api/stream":
+                    # Real-time Server-Sent Events (SSE) stream for Flutter & Web clients
+                    self.send_response(200)
+                    self._add_cors_headers()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self.end_headers()
+
+                    sub_q: queue.Queue = queue.Queue(maxsize=100)
+                    with parent._sse_lock:
+                        parent._sse_subscribers.add(sub_q)
+                    try:
+                        hello = json.dumps({"online_devices": list(parent.sc500.sessions.keys())}, ensure_ascii=False)
+                        self.wfile.write(f"event: connected\ndata: {hello}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        while True:
+                            try:
+                                ev = sub_q.get(timeout=15.0)
+                                data_line = json.dumps(ev, ensure_ascii=False)
+                                self.wfile.write(f"event: access_event\ndata: {data_line}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+                            except queue.Empty:
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    finally:
+                        with parent._sse_lock:
+                            parent._sse_subscribers.discard(sub_q)
+
+                elif parsed.path == "/api/devices":
+                    self._send_json(200, {"ok": True, "devices": parent.storage.list_devices()})
+
+                elif parsed.path == "/api/users":
+                    stats_map = parent.storage.get_user_access_stats()
+                    users = [
+                        parent._serialize_user(u, stats_map.get(int(u["enrollid"]), {}))
+                        for u in parent.storage.list_users(include_deleted=False)
+                    ]
+                    self._send_json(200, {"ok": True, "user_version": parent.storage.get_current_user_version(), "users": users})
+
+                elif parsed.path == "/api/qrcodes":
+                    self._send_json(200, {"ok": True, "qrcodes": parent.storage.list_qrcodes()})
+
+                elif parsed.path == "/api/events":
+                    limit = max(1, min(500, int((qs.get("limit") or ["50"])[0])))
+                    eid_s = (qs.get("enrollid") or [""])[0].strip()
+                    kind_s = (qs.get("kind") or [""])[0].strip() or None
+                    since_s = (qs.get("since_id") or [""])[0].strip()
+                    events = parent.storage.recent_events(
+                        limit=limit,
+                        enrollid=int(eid_s) if eid_s.isdigit() else None,
+                        kind=kind_s,
+                        since_id=int(since_s) if since_s.isdigit() else None,
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "unsynced_count": parent.storage.count_unsynced_events(),
+                            "events": events,
+                        },
+                    )
+
+                elif parsed.path == "/api/users/photo":
+                    eid = int((qs.get("enrollid") or ["0"])[0])
+                    b64 = parent.storage.get_user_photo(eid) if eid else ""
+                    if not b64:
+                        self._send_json(404, {"ok": False, "error": "Photo not found"})
+                        return
+                    self._send_bytes(200, base64.b64decode(b64), "image/jpeg")
+
+                elif parsed.path == "/api/bridge/config":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "config": {
+                                "remote_enabled": parent.cfg.remote_enabled,
+                                "remote_api_base": parent.cfg.remote_api_base,
+                                "remote_ws_url": parent.cfg.remote_ws_url,
+                                "remote_logs_endpoint": parent.cfg.remote_logs_endpoint,
+                                "remote_users_endpoint": parent.cfg.remote_users_endpoint,
+                                "remote_qrcodes_endpoint": parent.cfg.remote_qrcodes_endpoint,
+                                "site_id": parent.cfg.site_id,
+                                "bridge_id": parent.cfg.bridge_id,
+                                "api_token": parent.cfg.api_token,
+                                "offline_qr_secret": parent.cfg.offline_qr_secret,
+                                "offline_qr_prefix": parent.cfg.offline_qr_prefix,
+                                "log_sync_interval_sec": parent.cfg.log_sync_interval_sec,
+                                "user_pull_interval_sec": parent.cfg.user_pull_interval_sec,
+                                "reconcile_on_connect": parent.cfg.reconcile_on_connect,
+                            },
+                            "status": parent.remote.status,
+                            "unsynced_count": parent.storage.count_unsynced_events(),
+                        },
+                    )
+
+                elif parsed.path == "/api/health":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "online_devices": list(parent.sc500.sessions.keys()),
+                            "unsynced_events": parent.storage.count_unsynced_events(),
+                            "remote_ws_connected": parent.remote.status["ws_connected"],
+                        },
+                    )
+
+                elif parsed.path == "/api/state":
+                    stats_map = parent.storage.get_user_access_stats()
+                    users = [
+                        parent._serialize_user(u, stats_map.get(int(u["enrollid"]), {}))
+                        for u in parent.storage.list_users(include_deleted=False)
+                    ]
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "remote_api_base": parent.cfg.remote_api_base,
+                            "remote": parent.remote.status,
+                            "allow_all_qr": parent.storage.get_setting("allow_all_qr", "1") == "1",
+                            "user_version": parent.storage.get_current_user_version(),
+                            "unsynced_count": parent.storage.count_unsynced_events(),
+                            "devices": parent.storage.list_devices(),
+                            "users": users,
+                            "qrcodes": parent.storage.list_qrcodes(),
+                            "events": parent.storage.recent_events(80),
+                            "console": list(parent.sc500.console)[:80],
+                        },
+                    )
+
+                elif parsed.path == "/api/users/detail":
+                    eid = int((qs.get("enrollid") or ["0"])[0])
+                    u = parent.storage.get_user_by_id(eid) if eid else None
+                    if not u or u.get("deleted"):
+                        self._send_json(404, {"ok": False, "error": "Kullanici bulunamadi"})
+                        return
+                    events = parent.storage.get_user_events(eid, limit=25)
+                    stats = parent.storage.get_user_access_stats().get(eid, {"count": 0, "last_at": ""})
+                    u_out = parent._serialize_user(u, stats)
+                    totp = generate_totp_qr(eid, parent.cfg.offline_qr_secret, parent.cfg.offline_qr_prefix, period=30)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "user": u_out,
+                            "stats": stats,
+                            "events": events,
+                            "totp": totp,
+                        },
+                    )
+
+                elif parsed.path == "/api/users/totp_qr":
+                    eid = int((qs.get("enrollid") or ["0"])[0])
+                    if not eid:
+                        self._send_json(400, {"ok": False, "error": "enrollid gerekli"})
+                        return
+                    totp = generate_totp_qr(eid, parent.cfg.offline_qr_secret, parent.cfg.offline_qr_prefix, period=30)
+                    self._send_json(200, {"ok": True, **totp})
+
+                elif parsed.path == "/api/events/export.csv":
+                    events = parent.storage.recent_events(2000)
+                    buf = io.StringIO()
+                    writer = csv.writer(buf)
+                    writer.writerow(["ID", "EventTime", "SN", "Kind", "EnrollID", "Mode", "InOut", "EventCode", "QR", "Access", "Source", "Synced", "Detail"])
+                    for e in events:
+                        writer.writerow([
+                            e["id"], e["event_time"], e["sn"], e["kind"], e["enrollid"],
+                            e["mode"], e["inout"], e["event_code"], e["qr_code"],
+                            e["access"], e["source"], e["synced"], e["detail"],
+                        ])
+                    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+                    self._send_bytes(
+                        200,
+                        csv_bytes,
+                        "text/csv; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="sc500_gecis_loglari.csv"'},
+                    )
+
+                elif parsed.path == "/api/device/info":
+                    sn = parent._resolve_sn((qs.get("sn") or [""])[0])
+                    res = parent._run_coro(parent.sc500.get_device_info(sn))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/lock":
+                    sn = parent._resolve_sn((qs.get("sn") or [""])[0])
+                    res = parent._run_coro(parent.sc500.get_device_lock(sn))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/capacity":
+                    sn = parent._resolve_sn((qs.get("sn") or [""])[0])
+                    res = parent._run_coro(parent.sc500.get_device_capacity(sn))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/users":
+                    sn = parent._resolve_sn((qs.get("sn") or [""])[0])
+                    details = (qs.get("details") or ["1"])[0] in ("1", "true", "yes")
+                    imp = (qs.get("import") or ["0"])[0] in ("1", "true", "yes")
+                    res = parent._run_coro(
+                        parent.sc500.fetch_device_users(sn, with_details=details, import_to_local=imp),
+                        timeout=60.0,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                else:
+                    self._send_json(404, {"ok": False, "error": "Not found"})
+
+            def do_POST(self):
+                try:
+                    self._handle_post()
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._send_json(400, {"ok": False, "error": f"Bad request: {exc}", "code": "BAD_REQUEST"})
+                except TimeoutError:
+                    self._send_json(504, {"ok": False, "error": "Cihaz yanit vermedi (timeout)", "code": "TIMEOUT"})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc), "code": "INTERNAL_ERROR"})
+
+            def _handle_post(self):
+                parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+                if parsed.path.startswith("/api/"):
+                    if not self._check_api_auth(qs):
+                        return
+                try:
+                    body = self._read_json()
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                    return
+
+                if parsed.path == "/api/opendoor":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    door_num = int(body.get("door_num", 1))
+                    source = str(body.get("source", "local_api"))
+                    reason = str(body.get("reason", ""))
+                    res = parent._run_coro(parent.sc500.open_door(sn, door_num=door_num, source=source, reason=reason))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/command":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    payload = body.get("payload") or {}
+                    if payload.get("cloudtime") == "__NOW__":
+                        payload["cloudtime"] = now_str()
+                    no_wait = bool(body.get("no_wait", payload.get("cmd") == "reboot"))
+                    res = parent._run_coro(parent.sc500.send_command(sn, payload, no_wait=no_wait))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/info":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    changes = body.get("changes") or {}
+                    res = parent._run_coro(parent.sc500.update_device_info(sn, changes), timeout=30.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/lock":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    changes = body.get("changes") or {}
+                    res = parent._run_coro(parent.sc500.update_device_lock(sn, changes), timeout=30.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/user/enable":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    eid = int(body["enrollid"])
+                    enabled = bool(body.get("enabled", True))
+                    res = parent._run_coro(parent.sc500.set_user_enabled(sn, eid, enabled))
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/device/maintenance":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    action = str(body.get("action") or "")
+                    res = parent._run_coro(parent.sc500.maintenance_action(sn, action), timeout=30.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/sync_users":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    force_full = bool(body.get("force_full", False))
+                    res = parent._run_coro(parent.sc500.sync_device_users(sn, force_full=force_full), timeout=90.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/reconcile_logs":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    days_back = int(body.get("days_back", 1))
+                    from_date = body.get("from_date") or None
+                    to_date = body.get("to_date") or None
+                    res = parent._run_coro(
+                        parent.sc500.reconcile_logs(sn, days_back=days_back, from_date=from_date, to_date=to_date),
+                        timeout=60.0,
+                    )
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/reconcile_new_logs":
+                    sn = parent._resolve_sn(str(body.get("sn") or ""))
+                    res = parent._run_coro(parent.sc500.fetch_new_logs(sn), timeout=60.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/users/clean_inactive":
+                    inactive = parent.storage.get_inactive_or_expired_users()
+                    removed_ids = []
+                    for u in inactive:
+                        eid = int(u["enrollid"])
+                        parent.storage.mark_user_deleted(eid)
+                        removed_ids.append(eid)
+                    if removed_ids:
+                        asyncio.run_coroutine_threadsafe(parent.sc500.sync_all_connected_devices(), parent.sc500.loop)
+                    self._send_json(200, {"ok": True, "removed_count": len(removed_ids), "removed_ids": removed_ids})
+
+                elif parsed.path == "/api/users":
+                    enrollid = int(body["enrollid"])
+                    u = parent.storage.upsert_user(
+                        enrollid=enrollid,
+                        name=str(body.get("name", "")),
+                        card_no=str(body.get("card_no", "")),
+                        pin=str(body.get("pin", "")),
+                        admin=int(body.get("admin", 0)),
+                        valid_from=str(body.get("valid_from", "2020-01-01 00:00:00")),
+                        valid_to=str(body.get("valid_to", "2099-12-31 23:59:59")),
+                        enabled=1 if body.get("enabled", True) else 0,
+                        photo_b64=str(body.get("photo_b64", "")),
+                        weekzone=int(body.get("weekzone", 1)),
+                        apartment=str(body.get("apartment", "")),
+                        phone=str(body.get("phone", "")),
+                        plate_no=str(body.get("plate_no", "")),
+                        role_label=str(body.get("role_label", "Sakin")),
+                        notes=str(body.get("notes", "")),
+                        qr_enabled=1 if body.get("qr_enabled", True) else 0,
+                        clear_photo=bool(body.get("clear_photo", False)),
+                    )
+                    if body.get("clear_photo"):
+                        for sn_key in list(parent.sc500.sessions.keys()):
+                            asyncio.run_coroutine_threadsafe(
+                                parent.sc500.delete_device_user(sn_key, enrollid, 50),
+                                parent.sc500.loop,
+                            )
+                    asyncio.run_coroutine_threadsafe(parent.sc500.sync_all_connected_devices(), parent.sc500.loop)
+                    u_out = parent._serialize_user(u)
+                    self._send_json(200, {"ok": True, "user": u_out})
+
+                elif parsed.path == "/api/qrcodes":
+                    code = str(body.get("code", "")).strip()
+                    if not code:
+                        self._send_json(400, {"ok": False, "error": "code gerekli"})
+                        return
+                    parent.storage.upsert_qrcode(
+                        code=code,
+                        username=str(body.get("username", "Misafir")),
+                        enrollid=int(body.get("enrollid", 1)),
+                        message=str(body.get("message", "Hosgeldiniz")),
+                        valid_from=str(body.get("valid_from", "2020-01-01 00:00:00")),
+                        valid_to=str(body.get("valid_to", "2099-12-31 23:59:59")),
+                        max_uses=int(body.get("max_uses", 0)),
+                        active=1 if body.get("active", True) else 0,
+                    )
+                    self._send_json(200, {"ok": True})
+
+                elif parsed.path == "/api/qr/sign":
+                    qr = generate_signed_offline_qr(
+                        enrollid=int(body.get("enrollid", 1)),
+                        ttl_seconds=int(body.get("ttl_seconds", 300)),
+                        secret=parent.cfg.offline_qr_secret,
+                        prefix=parent.cfg.offline_qr_prefix,
+                        one_time=bool(body.get("one_time", True)),
+                    )
+                    self._send_json(200, {"ok": True, "qr": qr})
+
+                elif parsed.path == "/api/bridge/config":
+                    str_fields = [
+                        "remote_api_base", "remote_ws_url", "remote_logs_endpoint",
+                        "remote_users_endpoint", "remote_qrcodes_endpoint",
+                        "site_id", "bridge_id", "api_token", "offline_qr_secret", "offline_qr_prefix",
+                    ]
+                    for f in str_fields:
+                        if f in body:
+                            setattr(parent.cfg, f, str(body[f]).strip())
+                    if "remote_enabled" in body:
+                        parent.cfg.remote_enabled = bool(body["remote_enabled"])
+                    if "reconcile_on_connect" in body:
+                        parent.cfg.reconcile_on_connect = bool(body["reconcile_on_connect"])
+                    if "log_sync_interval_sec" in body:
+                        parent.cfg.log_sync_interval_sec = max(3, int(body["log_sync_interval_sec"]))
+                    if "user_pull_interval_sec" in body:
+                        parent.cfg.user_pull_interval_sec = max(5, int(body["user_pull_interval_sec"]))
+
+                    save_config(parent.cfg)
+                    parent._run_coro(parent.remote.reload(), timeout=15.0)
+                    self._send_json(200, {"ok": True, "status": parent.remote.status})
+
+                elif parsed.path == "/api/bridge/test":
+                    res = parent._run_coro(parent.remote.test_connection(), timeout=20.0)
+                    self._send_json(200, res)
+
+                elif parsed.path == "/api/bridge/sync_now":
+                    res = parent._run_coro(parent.remote.sync_once_now(), timeout=30.0)
+                    self._send_json(200 if res.get("ok") else 400, res)
+
+                elif parsed.path == "/api/settings":
+                    if "allow_all_qr" in body:
+                        parent.storage.set_setting("allow_all_qr", "1" if body["allow_all_qr"] else "0")
+                    self._send_json(200, {"ok": True})
+
+                else:
+                    self._send_json(404, {"ok": False, "error": "Not found"})
+
+            def do_DELETE(self):
+                try:
+                    self._handle_delete()
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._send_json(400, {"ok": False, "error": f"Bad request: {exc}", "code": "BAD_REQUEST"})
+                except TimeoutError:
+                    self._send_json(504, {"ok": False, "error": "Cihaz yanit vermedi (timeout)", "code": "TIMEOUT"})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc), "code": "INTERNAL_ERROR"})
+
+            def _handle_delete(self):
+                parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+                if parsed.path.startswith("/api/"):
+                    if not self._check_api_auth(qs):
+                        return
+                if parsed.path == "/api/qrcodes":
+                    code = (qs.get("code") or [""])[0]
+                    if code:
+                        parent.storage.delete_qrcode(code)
+                    self._send_json(200, {"ok": True})
+                elif parsed.path == "/api/users":
+                    eid = int((qs.get("enrollid") or ["0"])[0])
+                    if eid:
+                        parent.storage.mark_user_deleted(eid)
+                        asyncio.run_coroutine_threadsafe(parent.sc500.sync_all_connected_devices(), parent.sc500.loop)
+                    self._send_json(200, {"ok": True})
+                elif parsed.path == "/api/device/user":
+                    sn = parent._resolve_sn((qs.get("sn") or [""])[0])
+                    eid = int((qs.get("enrollid") or ["0"])[0])
+                    bnum = int((qs.get("backupnum") or ["13"])[0])
+                    res = parent._run_coro(parent.sc500.delete_device_user(sn, eid, bnum))
+                    self._send_json(200 if res.get("ok") else 400, res)
+                else:
+                    self._send_json(404, {"ok": False, "error": "Not found"})
+
+        class ReuseThreadingHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._httpd = ReuseThreadingHTTPServer((self.cfg.http_host, self.cfg.http_port), Handler)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        self.sc500.log_console("SYS", "HTTP", f"Panel & API hazir: http://localhost:{self.cfg.http_port}")
+
+    def stop(self):
+        if self._httpd:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None

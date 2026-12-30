@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gude Access — SC500D Yerel Yönetim Konsolu</title>
+<link rel="stylesheet" href="/static/css/app.css?v=3">
+</head>
+<body>
+<div class="app">
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">GUDE ACCESS</div>
+        <div class="brand-sub">SC500D Yerel Köprü</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <div class="nav-group">Genel</div>
+      <button class="nav-item active" data-view="overview">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        Kontrol Merkezi
+      </button>
+
+      <div class="nav-group">Erişim Yönetimi</div>
+      <button class="nav-item" data-view="users">
+        <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Kullanıcılar &amp; Biyometri
+      </button>
+      <button class="nav-item" data-view="qr">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg>
+        QR Kod &amp; Ziyaretçi
+      </button>
+      <button class="nav-item" data-view="access">
+        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        Kapı, Röle &amp; Zaman Dilimi
+      </button>
+
+      <div class="nav-group">Cihaz &amp; Sistem</div>
+      <button class="nav-item" data-view="network">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Ağ, Bulut &amp; Cihaz Ayarları
+      </button>
+      <button class="nav-item" data-view="remote">
+        <svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+        Uzak Sunucu &amp; Köprü
+      </button>
+
+      <div class="nav-group">İzleme &amp; Bakım</div>
+      <button class="nav-item" data-view="logs">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        Geçiş Kayıtları
+        <span class="nav-badge" id="navUnsynced" style="display:none;">0</span>
+      </button>
+      <button class="nav-item" data-view="maint">
+        <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        Bakım &amp; Protokol Konsolu
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="status-line"><span class="dot green" id="sideDevDot"></span><span id="sideDevText">Cihaz bekleniyor...</span></div>
+      <div class="status-line"><span class="dot amber" id="sideRemDot"></span><span id="sideRemText">Yerel Offline Mod</span></div>
+      <div style="margin-top:6px;opacity:.7;">WS :7788 &middot; HTTP :8080</div>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="btn btn-ghost btn-sm menu-btn" id="btnMenuToggle">☰</button>
+        <div>
+          <h1 class="page-title" id="pageTitle">Kontrol Merkezi</h1>
+          <div class="page-desc" id="pageDesc">Bağlı terminaller, kapasite göstergeleri ve anlık geçiş akışı</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="dev-select-wrap">
+          <span class="dot green" id="topDevDot"></span>
+          <select id="activeSn"></select>
+        </div>
+        <button class="btn btn-green" id="btnTopOpenDoor">
+          <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+          Kapıyı Aç
+        </button>
+        <button class="btn btn-ghost" id="btnTopRefresh" title="Verileri Yenile">
+          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+      <!-- VIEW 1: OVERVIEW -->
+      <section id="view-overview" class="view active">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div>
+              <div class="kpi-label">Bağlı Terminaller</div>
+              <div class="kpi-val" id="kpiDevices">0 / 0</div>
+              <div class="kpi-hint">WebSocket :7788</div>
+            </div>
+            <div class="kpi-icon" style="background:var(--green-bg);color:#34d399;">
+              <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </div>
+          </div>
+          <div class="kpi">
+            <div>
+              <div class="kpi-label">Merkez Kişi Aynası</div>
+              <div class="kpi-val" id="kpiUsers">0</div>
+              <div class="kpi-hint" id="kpiUserVer">Delta sürüm v0</div>
+            </div>
+            <div class="kpi-icon" style="background:rgba(14,165,233,0.16);color:#38bdf8;">
+              <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>
+            </div>
+          </div>
+          <div class="kpi">
+            <div>
+              <div class="kpi-label">Uzak Senkron Kuyruğu</div>
+              <div class="kpi-val" id="kpiUnsynced">0</div>
+              <div class="kpi-hint" id="kpiRemoteState">api.gudeteknoloji.com.tr</div>
+            </div>
+            <div class="kpi-icon" style="background:var(--amber-bg);color:#fbbf24;">
+              <svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+            </div>
+          </div>
+          <div class="kpi">
+            <div>
+              <div class="kpi-label">Son Olaylar</div>
+              <div class="kpi-val" id="kpiEvents">0</div>
+              <div class="kpi-hint">SQLite WAL korumalı</div>
+            </div>
+            <div class="kpi-icon" style="background:var(--indigo-bg);color:#a5b4fc;">
+              <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Aktif Terminal &amp; Hızlı İşlemler</h2>
+                <div class="card-sub">Gerçek zamanlı donanım telemetrisi ve tek tıkla yönetim</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-ghost btn-sm" id="btnOvDelta">Delta Sync</button>
+                <button class="btn btn-amber btn-sm" id="btnOvFull">Tam Sync</button>
+                <button class="btn btn-ghost btn-sm" id="btnOvTime">Saati Eşitle</button>
+              </div>
+            </div>
+            <div id="activeDeviceCard"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Hafıza &amp; Kapasite Kullanımı</h2>
+                <div class="card-sub">Cihaz flash doluluk oranları (getdevcap)</div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btnLoadCap">Yenile</button>
+            </div>
+            <div class="gauges" id="capGauges">
+              <div style="grid-column:1/-1;color:var(--muted);text-align:center;padding:24px;">Cihaz kapasitesi okunuyor...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Canlı Geçiş &amp; Sistem Akışı</h2>
+              <div class="card-sub">Kart, QR, yüz, çıkış butonu ve uzaktan açma olayları</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btnSeeAllLogs">Tüm Kayıtları Gör →</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Zaman</th><th>Cihaz</th><th>Tür</th><th>Detay</th><th>Uzak Sync</th></tr></thead>
+              <tbody id="overviewEvents"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: USERS -->
+      <section id="view-users" class="view">
+        <div class="card-head" style="margin-bottom:14px;">
+          <div class="subtabs" style="margin-bottom:0;" data-subtabs="usr">
+            <button class="subtab active" data-sub="local">Merkez Kullanıcı Aynası (SQLite)</button>
+            <button class="subtab" data-sub="device">Cihaz Flash Hafızası (Canlı)</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input class="input" id="userSearch" placeholder="Ad, ID veya kart ara..." style="width:220px;">
+            <button class="btn" id="btnOpenUserModal">+ Yeni Kişi / Kart / Yüz</button>
+          </div>
+        </div>
+
+        <div id="sub-usr-local" class="subpanel active">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Senkronize Kullanıcılar</h2>
+                <div class="card-sub">Kişiye tıklayarak tüm profilini düzenleyebilir, yüz fotoğrafını yönetebilir ve 30 sn dinamik QR kodunu görebilirsiniz</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <div class="filter-pills" id="userFilterPills">
+                  <button class="fpill active" data-ufilter="all">Tümü</button>
+                  <button class="fpill" data-ufilter="has_card">Kartlı</button>
+                  <button class="fpill" data-ufilter="no_card">Kartsız</button>
+                  <button class="fpill" data-ufilter="has_photo">Yüz Kayıtlı</button>
+                  <button class="fpill" data-ufilter="disabled">Pasif</button>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="btnUsrDelta">Delta Sync</button>
+                <button class="btn btn-amber btn-sm" id="btnUsrFull">Tümünü Cihaza Bas</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Kişi &amp; Durum</th><th>Daire / Plaka</th><th>Erişim Yöntemleri (Kart · Yüz · PIN · QR)</th><th>Son Geçiş</th><th>Sürüm</th><th style="text-align:right;">İşlem</th></tr></thead>
+                <tbody id="userTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-usr-device" class="subpanel">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Cihaz Hafızasındaki Gerçek Kayıtlar</h2>
+                <div class="card-sub">SC500D flash belleğinden canlı okunan kullanıcı, kart ve yüz şablonları</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-ghost btn-sm" id="btnReadDevUsers">Cihazdan Oku</button>
+                <button class="btn btn-green btn-sm" id="btnImportDevUsers">Oku &amp; Yerel DB'ye İçe Aktar</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>ID</th><th>Ad</th><th>Kart / NFC UID</th><th>PIN</th><th>Yüz Foto</th><th style="text-align:right;">Cihaz İşlemleri</th></tr></thead>
+                <tbody id="devUserTable"><tr><td colspan="6" style="color:var(--muted);text-align:center;padding:24px;">Cihaz kayıtlarını görmek için "Cihazdan Oku"ya tıklayın.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: QR -->
+      <section id="view-qr" class="view">
+        <div class="grid-eq">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">İmzalı Offline QR Üretici (HMAC-SHA256)</h2>
+                <div class="card-sub">İnternet olmasa bile Yerel Sunucu tarafından anında doğrulanır</div>
+              </div>
+            </div>
+
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <div class="toggle-title">Test Modu — Tüm QR Kodlara İzin Ver</div>
+                <div class="toggle-desc">Açıkken herhangi bir QR okutulduğunda kapı açılır (saha testi için)</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="allowAllQr"><span class="slider"></span></label>
+            </div>
+
+            <div class="form-grid" style="margin-top:12px;">
+              <div class="field"><label>Üye / Ziyaretçi ID</label><input class="input" id="sigUid" type="number" value="101"></div>
+              <div class="field"><label>Geçerlilik Süresi (saniye)</label><input class="input" id="sigTtl" type="number" value="300"></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+              <button class="btn btn-ghost btn-sm" data-ttl="300">5 Dakika</button>
+              <button class="btn btn-ghost btn-sm" data-ttl="3600">1 Saat</button>
+              <button class="btn btn-ghost btn-sm" data-ttl="86400">24 Saat</button>
+              <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12px;color:var(--text-2);">
+                <input type="checkbox" id="sigOneTime" checked> Tek kullanımlık
+              </label>
+            </div>
+            <button class="btn" style="width:100%;" id="btnGenSignedQr">İmzalı Offline QR Üret &amp; Ekranda Göster</button>
+
+            <div id="qrPreviewWrap" style="display:none;">
+              <div class="qr-preview-box">
+                <img id="qrPreviewImg" alt="QR Kod">
+                <div class="qr-preview-code" id="qrPreviewText"></div>
+                <div style="margin-top:10px;display:flex;gap:6px;justify-content:center;">
+                  <button class="btn btn-sm" id="btnCopyQr">Kopyala</button>
+                  <button class="btn btn-ghost btn-sm" style="color:#0f172a;border-color:#cbd5e1;" id="btnPrintQr">Yazdır</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Statik &amp; Süreli QR Kodları</h2>
+                <div class="card-sub">Kargo, misafir veya sürekli geçiş QR listesi</div>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>QR Metni</label><input class="input" id="qrCode" placeholder="Örn: MISAFIR-2026"></div>
+              <div class="field"><label>Kullanıcı Adı</label><input class="input" id="qrUser" value="Misafir"></div>
+              <div class="field"><label>Cihaz Ekran Mesajı</label><input class="input" id="qrMsg" value="Hosgeldiniz"></div>
+              <div class="field"><label>Kullanım Limiti (0=Sınırsız)</label><input class="input" id="qrMax" type="number" value="0"></div>
+            </div>
+            <button class="btn btn-green" id="btnAddQr" style="margin-bottom:14px;">+ QR Kodu Kaydet</button>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>QR Kodu</th><th>Kullanıcı</th><th>Kullanım</th><th style="text-align:right;">İşlem</th></tr></thead>
+                <tbody id="qrTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ACCESS -->
+      <section id="view-access" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Kapı Rölesi, Sensör ve Wiegand Ayarları</h2>
+              <div class="card-sub">SC500D donanım kilit parametreleri (getdevlock / setdevlock)</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-ghost btn-sm" id="btnLoadLock">Cihazdan Oku</button>
+              <button class="btn btn-green btn-sm" id="btnSaveLock">Cihaza Kaydet</button>
+            </div>
+          </div>
+
+          <div class="grid-eq">
+            <div>
+              <div class="field">
+                <label>Kapı Açık Kalma Süresi (Röle): <b id="lblOpenDelay" style="color:#38bdf8;">5 sn</b></label>
+                <input type="range" min="1" max="30" value="5" id="lk_opendelay" style="width:100%;">
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Kapı Sensörü Tipi</label>
+                  <select class="input" id="lk_doorsensor"><option value="0">Kapalı (0)</option><option value="1">NC — Normal Kapalı (1)</option><option value="2">NO — Normal Açık (2)</option></select>
+                </div>
+                <div class="field"><label>Açık Kalma Alarmı (sn)</label><input class="input" id="lk_alarmdelay" type="number" min="0" max="255"></div>
+                <div class="field"><label>Anti-Passback</label>
+                  <select class="input" id="lk_antpass"><option value="0">Kapalı</option><option value="1">İç Cihaz (Master)</option><option value="2">Dış Cihaz (Slave)</option></select>
+                </div>
+                <div class="field"><label>Çoklu Geçiş (0=Kapalı, 1-4)</label><input class="input" id="lk_mutiopen" type="number" min="0" max="4"></div>
+                <div class="field"><label>Yanlış Deneme Alarmı (0-10)</label><input class="input" id="lk_tryalarm" type="number" min="0" max="10"></div>
+                <div class="field"><label>Wiegand Formatı</label>
+                  <select class="input" id="lk_wgformat"><option value="0">Wiegand 26-bit</option><option value="1">Wiegand 34-bit</option></select>
+                </div>
+                <div class="field"><label>Wiegand Çıkış Verisi</label>
+                  <select class="input" id="lk_wgoutput"><option value="0">Enroll ID / Kart</option><option value="1">1 + Enroll ID</option><option value="2">Device ID + Enroll ID</option></select>
+                </div>
+                <div class="field"><label>Giriş Alarmı (InputAlarm)</label><input class="input" id="lk_InputAlarm" type="number" min="0" max="2"></div>
+              </div>
+            </div>
+            <div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Interlock (Çift Kapı Kilitleme)</div><div class="toggle-desc">Bir kapı açıkken diğerinin açılmasını engeller</div></div>
+                <label class="switch"><input type="checkbox" id="lk_interlock"><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Sökülme (Tamper) Alarmı</div><div class="toggle-desc">Cihaz duvardan sökülürse alarm tetikler</div></div>
+                <label class="switch"><input type="checkbox" id="lk_tamper"><span class="slider"></span></label>
+              </div>
+              <div class="form-grid" style="margin-top:12px;">
+                <div class="field"><label>Kart Formatı (cardformat)</label><input class="input" id="lk_cardformat" type="number" min="0" max="5"></div>
+                <div class="field"><label>Ziyaretçi / Geçiş Limiti (access_times)</label><input class="input" id="lk_access_times" type="number" min="0" max="255"></div>
+                <div class="field"><label>Günlük Geçiş Sayısı (punchtimes)</label><input class="input" id="lk_punchtimes" type="number" min="0" max="255"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-eq">
+          <div class="card">
+            <div class="card-head">
+              <div><h2 class="card-title">Günlük Zaman Dilimleri (Dayzone)</h2><div class="card-sub">Her grup için günde 5 geçiş saat aralığı</div></div>
+              <select class="input" id="dzPicker" style="width:130px;"></select>
+            </div>
+            <div id="dzSlots"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2 class="card-title">Haftalık Program (Weekzone)</h2><div class="card-sub">Haftanın her günü için geçerli Dayzone grubu</div></div>
+              <select class="input" id="wzPicker" style="width:130px;"></select>
+            </div>
+            <div class="week-grid" id="wzDays"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2 class="card-title">Grup Kilidi Kombinasyonları (lockgroup)</h2><div class="card-sub">Birden fazla kullanıcı grubunun birlikte doğrulama yaparak kapıyı açması (ör. 123 = Grup 1 + 2 + 3)</div></div>
+          </div>
+          <div class="form-grid" id="lockGroupList"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: NETWORK & SYSTEM -->
+      <section id="view-network" class="view">
+        <div class="card-head" style="margin-bottom:14px;">
+          <div class="subtabs" style="margin-bottom:0;" data-subtabs="cfg">
+            <button class="subtab active" data-sub="net">Ethernet, Wi-Fi &amp; İlt.</button>
+            <button class="subtab" data-sub="cloud">Sunucu &amp; Web Panel</button>
+            <button class="subtab" data-sub="sys">Sistem, Ekran &amp; Ses</button>
+            <button class="subtab" data-sub="bio">Doğrulama, QR &amp; Yüz</button>
+            <button class="subtab" data-sub="mesai">Mesai &amp; Zil (Çan)</button>
+            <button class="subtab" data-sub="all">Tüm 169 Parametre</button>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btnLoadDevInfo">Cihazdan Oku</button>
+        </div>
+
+        <div id="sub-cfg-net" class="subpanel active">
+          <div class="grid-eq">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Ethernet &amp; İletişim (İlt. Ayar)</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">DHCP Otomatik IP</div><div class="toggle-desc">Kapalıysa aşağıdaki statik IP ayarları kullanılır</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_eth_dhcp" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>IP Adresi</label><input class="input mono" id="di_netipaddress_str" data-di></div>
+                <div class="field"><label>Alt Ağ Maskesi</label><input class="input mono" id="di_netmask_str" data-di></div>
+                <div class="field"><label>Ağ Geçidi (Gateway)</label><input class="input mono" id="di_netgateway_str" data-di></div>
+                <div class="field"><label>SDK TCP Port (5005)</label><input class="input mono" id="di_netportnum" type="number" data-di></div>
+                <div class="field"><label>Cihaz ID (deviceid)</label><input class="input mono" id="di_deviceid" type="number" min="1" max="255" data-di></div>
+                <div class="field"><label>İletişim Şifresi (commpassword)</label><input class="input mono" id="di_commpassword" type="number" data-di></div>
+                <div class="field"><label>RS485 Modu (rs485_fun)</label><input class="input mono" id="di_rs485_fun" type="number" data-di></div>
+              </div>
+            </div>
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Wi-Fi &amp; APP Bildirimleri</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Wi-Fi Modülü Aktif</div><div class="toggle-desc">Kablosuz ağ bağlantısını açar veya kapatır</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_wlan" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Wi-Fi DHCP</div><div class="toggle-desc">Otomatik kablosuz IP alma</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_wlan_dhcp" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Wi-Fi Ağ Adı (SSID)</label><input class="input" id="di_wlan_ssid" data-di></div>
+                <div class="field"><label>Wi-Fi Şifresi</label><input class="input" id="di_wlan_pwd" type="password" data-di></div>
+              </div>
+              <div class="toggle-row" style="margin-top:8px;">
+                <div class="toggle-info"><div class="toggle-title">APP Notify (line_notify)</div><div class="toggle-desc">Cihaz uygulama bildirim itmesi</div></div>
+                <label class="switch"><input type="checkbox" id="di_line_notify" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Bildirimleri Sustur (notify_disable)</div><div class="toggle-desc">Cihaz içi bildirimleri kapatır</div></div>
+                <label class="switch"><input type="checkbox" id="di_notify_disable" data-di><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-cfg-cloud" class="subpanel">
+          <div class="grid-eq">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">WebSocket Sunucu Bağlantısı</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Sunucu Bağlantısı (BS) Aktif</div><div class="toggle-desc">Yerel Köprüye WebSocket bağlantısını kontrol eder</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_bs" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Domain Modu Kullan</div><div class="toggle-desc">IP ile bağlantıda kapalı (No) kalmalıdır</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_domain_name" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Sunucu IP Adresi</label><input class="input mono" id="di_serverip_str" data-di></div>
+                <div class="field"><label>Sunucu Portu</label><input class="input mono" id="di_serverport" type="number" data-di></div>
+                <div class="field"><label>Domain / Hostname</label><input class="input mono" id="di_server_dns_name" data-di></div>
+                <div class="field"><label>Yanıt Zaman Aşımı (sn)</label><input class="input" id="di_server_response_time" type="number" data-di></div>
+              </div>
+            </div>
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Gömülü Web Sunucusu &amp; Güvenlik</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Cihaz Dahili Web Paneli (Port 80)</div><div class="toggle-desc">İsterseniz cihazın kendi web arayüzünü tamamen kapatabilirsiniz</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_webserver" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Cihaz Ekran Menüsünü Kilitle</div><div class="toggle-desc">Yetkisiz kişilerin cihaz ekranından ayar kurcalamasını engeller</div></div>
+                <label class="switch"><input type="checkbox" id="di_disable_menu" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Dahili Web Panel Admin Şifresi</label><input class="input mono" id="di_webserver_pwd" data-di></div>
+                <div class="field"><label>Web Panel Portu</label><input class="input mono" id="di_webserverport" type="number" data-di></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-cfg-sys" class="subpanel">
+          <div class="grid-eq">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Sistem, Dil &amp; Zaman Seçenekleri</h2>
+              <div class="form-grid">
+                <div class="field"><label>Cihaz Dili (language)</label>
+                  <select class="input" id="di_language" data-di>
+                    <option value="9">Türkçe (9)</option>
+                    <option value="0">İngilizce (0)</option>
+                    <option value="1">Çince (1)</option>
+                    <option value="14">Türkçe / Alternatif (14)</option>
+                    <option value="17">Arapça (17)</option>
+                  </select>
+                </div>
+                <div class="field"><label>Maksimum Yönetici (managers)</label><input class="input" id="di_managers" type="number" min="1" max="50" data-di></div>
+                <div class="field"><label>Tarih Formatı (date_format)</label>
+                  <select class="input" id="di_date_format" data-di><option value="0">YYYY-AA-GG (0)</option><option value="1">AA-GG-YYYY (1)</option><option value="2">GG-AA-YYYY (2)</option></select>
+                </div>
+                <div class="field"><label>Saat Formatı (time_format)</label>
+                  <select class="input" id="di_time_format" data-di><option value="0">24 Saat</option><option value="1">12 Saat</option></select>
+                </div>
+                <div class="field"><label>NTP Saat Dilimi (UTC+)</label><input class="input" id="di_ntp_timezone" type="number" data-di></div>
+                <div class="field"><label>Zamanlı Yeniden Başlatma (reboottime1)</label><input class="input" id="di_reboottime1" type="number" data-di></div>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">NTP Otomatik Saat (use_ntp)</div><div class="toggle-desc">İnternet varsa NTP üzerinden saat eşitleme</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_ntp" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Yaz Saati Uygulaması (use_dst)</div><div class="toggle-desc">Gün ışığından yararlanma ayarı</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_dst" data-di><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Ekran, Ses, Klavye &amp; Dolgu Işığı</h2>
+              <div class="field">
+                <label>Ses Çıkışı: <b id="lblVol" style="color:#38bdf8;">8 / 10</b></label>
+                <input type="range" min="0" max="10" value="8" id="di_volume" data-di style="width:100%;">
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Sonuç Gösterim Süresi (sn)</label><input class="input" id="di_showresulttime" type="number" min="1" max="30" data-di></div>
+                <div class="field"><label>Uyku Modu / Ekran Koruyucu (sn)</label><input class="input" id="di_screensavertime" type="number" data-di></div>
+                <div class="field"><label>Uyku (dk - sleeptime)</label><input class="input" id="di_sleeptime" type="number" data-di></div>
+                <div class="field"><label>Etiket Stili (label_style)</label><input class="input" id="di_label_style" type="number" data-di></div>
+                <div class="field"><label>Klavye (keyboard)</label>
+                  <select class="input" id="di_keyboard" data-di><option value="0">T26 (Varsayılan)</option><option value="1">T9</option></select>
+                </div>
+                <div class="field"><label>Dolgu Işığı (filllight)</label>
+                  <select class="input" id="di_filllight" data-di><option value="0">Otomatik (0)</option><option value="1">Sürekli Açık (1)</option><option value="2">Kapalı (2)</option></select>
+                </div>
+                <div class="field"><label>Sabit Dolgu Işığı Dönemi</label><input class="input" id="di_filllight_period" type="number" data-di></div>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">TTS Voice (Sesli Anons)</div><div class="toggle-desc">Geçişlerde Türkçe/sesli bildirim</div></div>
+                <label class="switch"><input type="checkbox" id="di_tts_voice" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Avatarı Göster (show_avatar)</div><div class="toggle-desc">Doğrulama ekranında kişi fotoğrafını gösterir</div></div>
+                <label class="switch"><input type="checkbox" id="di_show_avatar" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Gizliliği Gizle (hide_privacy)</div><div class="toggle-desc">Ekranda isim/fotoğraf gizliliği uygular</div></div>
+                <label class="switch"><input type="checkbox" id="di_hide_privacy" data-di><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-cfg-bio" class="subpanel">
+          <div class="grid-eq">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Doğrulama Modu &amp; QR Ayarları</h2>
+              <div class="form-grid">
+                <div class="field"><label>Cihaz Doğrulama Modu (verifymode)</label>
+                  <select class="input" id="di_verifymode" data-di>
+                    <option value="0">Keyfi — Kart / Yüz / PIN / QR (0)</option>
+                    <option value="1">Kart + Biyometri (1)</option>
+                    <option value="2">Şifre + Biyometri (2)</option>
+                    <option value="3">Kart + Biyometri + Şifre (3)</option>
+                    <option value="4">Kart + Şifre (4)</option>
+                  </select>
+                </div>
+                <div class="field"><label>QR Kod Modu (use_qrcode)</label>
+                  <select class="input" id="di_use_qrcode" data-di>
+                    <option value="0">Kapalı (0)</option>
+                    <option value="1">Sunucu Doğrulamalı QR (1)</option>
+                    <option value="2">Kartlar -&gt; QR Kodu (2)</option>
+                    <option value="3">Mod 3</option>
+                  </select>
+                </div>
+                <div class="field"><label>QR Şifresi (qrcode_pwd)</label><input class="input mono" id="di_qrcode_pwd" data-di></div>
+                <div class="field"><label>Tekrar Doğrulama / Onaylama (sn)</label><input class="input" id="di_reverifytime" type="number" data-di></div>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Kart Byte Ters Çevirme (card_reversal)</div><div class="toggle-desc">RFID kart UID bayt sırasını ters çevirir</div></div>
+                <label class="switch"><input type="checkbox" id="di_card_reversal" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Wiegand Ters Çevirme (wg_reversal)</div><div class="toggle-desc">Wiegand çıkış sırasını ters çevirir</div></div>
+                <label class="switch"><input type="checkbox" id="di_wg_reversal" data-di><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Yüz Tanıma (AI) &amp; Geçiş Fotoğrafları</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Yüz Tanımayı Devre Dışı Bırak</div><div class="toggle-desc">Açıksa cihaz yalnızca QR, Kart ve PIN ile çalışır</div></div>
+                <label class="switch"><input type="checkbox" id="di_disable_face" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Canlılık Algılama (live_detect)</div><div class="toggle-desc">Telefon ekranındaki fotoğraftan sahte geçişi engeller</div></div>
+                <label class="switch"><input type="checkbox" id="di_live_detect" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Geçiş Fotoğrafı Kaydet (use_logphoto)</div><div class="toggle-desc">Her geçişte kamera fotoğrafını log ile birlikte sunucuya gönderir</div></div>
+                <label class="switch"><input type="checkbox" id="di_use_logphoto" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Yabancı Fotoğrafı Çek (stranger_photo)</div><div class="toggle-desc">Tanınmayan yüz denemelerini kaydeder</div></div>
+                <label class="switch"><input type="checkbox" id="di_stranger_photo" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid" style="margin-top:8px;">
+                <div class="field"><label>Yüz Eşleşme Eşiği (fcmatch_level)</label><input class="input" id="di_fcmatch_level" type="number" min="30" max="90" data-di></div>
+                <div class="field"><label>Algılama Mesafesi (1-3)</label><input class="input" id="di_identify_distance" type="number" min="1" max="3" data-di></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-cfg-mesai" class="subpanel">
+          <div class="grid-eq">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Zil / Çan Ayarları (Harici Bell+/- Rölesi)</h2>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Çan Çıkışı (belloutput)</div><div class="toggle-desc">Anakarttaki beyaz Bell+/- rölesini aktif eder</div></div>
+                <label class="switch"><input type="checkbox" id="di_belloutput" data-di><span class="slider"></span></label>
+              </div>
+              <div class="form-grid">
+                <div class="field"><label>Zil Sayısı (bellcount)</label><input class="input" id="di_bellcount" type="number" min="0" max="24" data-di></div>
+                <div class="field"><label>Zil / Melodi Stili (ring_style)</label><input class="input" id="di_ring_style" type="number" min="0" max="10" data-di></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:12px;">Mesai, Vardiya &amp; Log Uyarıları</h2>
+              <div class="form-grid">
+                <div class="field"><label>Log Uyarısı (glog_warning)</label><input class="input" id="di_glog_warning" type="number" data-di></div>
+                <div class="field"><label>Yönetim Log Uyarısı (slog_warning)</label><input class="input" id="di_slog_warning" type="number" data-di></div>
+                <div class="field"><label>Varsayılan Vardiya (default_shift)</label>
+                  <select class="input" id="di_default_shift" data-di>
+                    <option value="1">shift1</option><option value="2">shift2</option><option value="3">shift3</option>
+                    <option value="4">shift4</option><option value="5">shift5</option><option value="6">shift6</option>
+                  </select>
+                </div>
+                <div class="field"><label>Geç Kalma Toleransı (dk)</label><input class="input" id="di_allow_latetime" type="number" data-di></div>
+                <div class="field"><label>Erken Çıkma Toleransı (dk)</label><input class="input" id="di_allow_earlytime" type="number" data-di></div>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Hatayı Doğrula İpucu (verifyfail_hint)</div><div class="toggle-desc">Başarısız doğrulamalarda ipucu göster</div></div>
+                <label class="switch"><input type="checkbox" id="di_verifyfail_hint" data-di><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div class="toggle-info"><div class="toggle-title">Günlüğünüzü Kontrol Edin (selfchecklog)</div><div class="toggle-desc">Kullanıcıların kendi geçişlerini sorgulamasına izin verir</div></div>
+                <label class="switch"><input type="checkbox" id="di_selfchecklog" data-di><span class="slider"></span></label>
+              </div>
+              <div class="grid-eq" style="margin-bottom:0;">
+                <div class="toggle-row" style="margin-bottom:0;"><div class="toggle-info"><div class="toggle-title">Cumartesi Mesai</div></div><label class="switch"><input type="checkbox" id="di_saturday_attend" data-di><span class="slider"></span></label></div>
+                <div class="toggle-row" style="margin-bottom:0;"><div class="toggle-info"><div class="toggle-title">Pazar Mesai</div></div><label class="switch"><input type="checkbox" id="di_sunday_attend" data-di><span class="slider"></span></label></div>
+              </div>
+              <div class="toggle-row" style="margin-top:8px;">
+                <div class="toggle-info"><div class="toggle-title">Otomatik İmza (auto_sign)</div><div class="toggle-desc">Otomatik vardiya işaretleme</div></div>
+                <label class="switch"><input type="checkbox" id="di_auto_sign" data-di><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="sub-cfg-all" class="subpanel">
+          <div class="card">
+            <div class="card-head">
+              <div><h2 class="card-title">Tüm 169 Cihaz Parametresi</h2><div class="card-sub">Tekil parametre arama ve anlık güvenli güncelleme</div></div>
+              <input class="input" id="paramFilter" placeholder="Ara (örn: ntp, face, wg, bell)..." style="width:260px;">
+            </div>
+            <div class="table-wrap" style="max-height:460px;">
+              <table>
+                <thead><tr><th>Parametre Anahtarı</th><th>Değer</th><th style="text-align:right;">İşlem</th></tr></thead>
+                <tbody id="allParamsTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5B: REMOTE SERVER & BRIDGE -->
+      <section id="view-remote" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Uzak Sunucu Bağlantı Durumu <span class="badge warn" id="rmStatusBadge">PASİF</span></h2>
+              <div class="card-sub">Güvenlik odası Yerel Sunucusu ↔ api.gudeteknoloji.com.tr köprüsü (port yönlendirme gerekmez)</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-ghost btn-sm" id="btnTestRemote">Bağlantıyı Test Et</button>
+              <button class="btn btn-amber btn-sm" id="btnSyncRemoteNow">Şimdi Senkronize Et</button>
+              <button class="btn btn-ghost btn-sm" id="btnLoadRemoteCfg">Yenile</button>
+              <button class="btn btn-green btn-sm" id="btnSaveRemoteCfg">Kaydet &amp; Canlı Uygula</button>
+            </div>
+          </div>
+          <div class="tele-grid">
+            <div class="tele"><div class="tele-k">Son Log Gönderimi</div><div class="tele-v mono" id="rmLastLogSync">—</div></div>
+            <div class="tele"><div class="tele-k">Son Kullanıcı Çekimi</div><div class="tele-v mono" id="rmLastUserPull">—</div></div>
+            <div class="tele"><div class="tele-k">Kuyrukta Bekleyen Log</div><div class="tele-v" id="rmQueueCount">0</div></div>
+            <div class="tele"><div class="tele-k">Bağlantı Notu</div><div class="tele-v" id="rmLastError" style="font-size:11.5px;">Hata yok</div></div>
+          </div>
+          <pre class="console-box" id="rmTestResult" style="display:none;height:auto;max-height:110px;margin-top:12px;"></pre>
+        </div>
+
+        <div class="grid-eq">
+          <div class="card">
+            <h2 class="card-title" style="margin-bottom:12px;">Uzak Sunucu Kimlik &amp; Adres Ayarları</h2>
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <div class="toggle-title">Uzak Sunucu Köprüsünü Aktifleştir</div>
+                <div class="toggle-desc">Açıldığında log kuyruğu, kullanıcı çekme ve WSS kapı açma tüneli otomatik çalışır</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="rm_remote_enabled"><span class="slider"></span></label>
+            </div>
+            <div class="field"><label>Uzak Sunucu API Adresi (HTTPS / IP)</label><input class="input mono" id="rm_remote_api_base" placeholder="https://api.gudeteknoloji.com.tr"></div>
+            <div class="field"><label>Uzak WebSocket Tüneli (WSS / WS)</label><input class="input mono" id="rm_remote_ws_url" placeholder="wss://api.gudeteknoloji.com.tr/ws/bridge"></div>
+            <div class="form-grid">
+              <div class="field"><label>Site ID</label><input class="input mono" id="rm_site_id" placeholder="SITE-01"></div>
+              <div class="field"><label>Yerel Köprü ID</label><input class="input mono" id="rm_bridge_id" placeholder="GUVENLIK-PC-01"></div>
+            </div>
+            <div class="field"><label>API Bearer Token / Anahtar</label>
+              <div class="pin-wrap">
+                <input class="input mono" id="rm_api_token" type="password" placeholder="Uzak sunucudan alınan API token">
+                <button class="btn btn-ghost btn-sm" type="button" id="btnToggleToken" title="Göster/Gizle">👁</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title" style="margin-bottom:12px;">API Uç Noktaları, Senkron &amp; Offline QR Anahtarı</h2>
+            <div class="field"><label>Toplu Log Gönderim Endpoint (POST)</label><input class="input mono" id="rm_remote_logs_endpoint" placeholder="/api/v1/access/logs/batch"></div>
+            <div class="field"><label>Kullanıcı Senkron Endpoint (GET)</label><input class="input mono" id="rm_remote_users_endpoint" placeholder="/api/v1/access/users/sync"></div>
+            <div class="field"><label>QR Senkron Endpoint (GET)</label><input class="input mono" id="rm_remote_qrcodes_endpoint" placeholder="/api/v1/access/qrcodes/sync"></div>
+            <div class="form-grid">
+              <div class="field"><label>Log Gönderim Periyodu (sn)</label><input class="input" id="rm_log_sync_interval_sec" type="number" min="3"></div>
+              <div class="field"><label>Kullanıcı Çekme Periyodu (sn)</label><input class="input" id="rm_user_pull_interval_sec" type="number" min="5"></div>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-info">
+                <div class="toggle-title">SC500D Bağlanınca Geçmiş Logları Uzlaştır</div>
+                <div class="toggle-desc">Yerel PC kapalı kaldıysa son 24 saatteki kayıtları cihazdan otomatik çeker</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="rm_reconcile_on_connect"><span class="slider"></span></label>
+            </div>
+            <div class="form-grid" style="margin-top:8px;">
+              <div class="field" style="grid-column:span 2;"><label>İnternetsiz QR Ortak HMAC Gizli Anahtarı (Uzak Sunucu ile Aynı Olmalı)</label>
+                <div class="pin-wrap">
+                  <input class="input mono" id="rm_offline_qr_secret" type="password">
+                  <button class="btn btn-ghost btn-sm" type="button" id="btnToggleSecret" title="Göster/Gizle">👁</button>
+                  <button class="btn btn-amber btn-sm" type="button" id="btnGenSecret">Anahtar Üret</button>
+                </div>
+              </div>
+              <div class="field"><label>QR Öneki</label><input class="input mono" id="rm_offline_qr_prefix" placeholder="GUDE"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: LOGS -->
+      <section id="view-logs" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input class="input mono" id="logUidFilter" type="number" placeholder="Kullanıcı ID" style="width:110px;">
+              <input class="input" id="logSearch" placeholder="Kişi, QR veya detay ara..." style="width:200px;">
+              <select class="input" id="logKindFilter" style="width:160px;">
+                <option value="">Tüm Olay Türleri</option>
+                <option value="punch">Kart / Yüz / Buton</option>
+                <option value="qrcode">QR Kod</option>
+                <option value="remote_open">Uzaktan Kapı Açma</option>
+                <option value="user_sync">Kullanıcı Sync</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input class="input" id="logFrom" type="date" style="width:135px;">
+              <input class="input" id="logTo" type="date" style="width:135px;">
+              <button class="btn btn-ghost btn-sm" id="btnReconcileNew">Yeni Logları Çek (getnewlog)</button>
+              <button class="btn btn-ghost btn-sm" id="btnReconcileRange">Tarih Aralığı Çek (getalllog)</button>
+              <a class="btn btn-green btn-sm" href="/api/events/export.csv">CSV İndir</a>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Zaman</th><th>Cihaz</th><th>Tür</th><th>Detay</th><th>Fotoğraf</th><th>Uzak Sunucu</th></tr></thead>
+              <tbody id="logsTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: MAINTENANCE & CONSOLE -->
+      <section id="view-maint" class="view">
+        <div class="grid-eq">
+          <div class="card">
+            <div class="card-head"><div><h2 class="card-title">Cihaz Veri Yönetimi &amp; Bakım</h2><div class="card-sub">SC500D Veri Yön. menüsündeki tüm işlemler (kritik işlemler onay gerektirir)</div></div></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <button class="btn btn-green" data-maint="settime">Saati Eşitle (settime)</button>
+              <button class="btn btn-amber" data-maint-confirm="reboot">Yeniden Başlat (reboot)</button>
+              <button class="btn btn-amber" id="btnCleanInactive">Etkin Olmayan Kullanıcıları Temizle</button>
+              <button class="btn btn-amber" data-maint-confirm="cleanlogphoto">Geçiş Fotoğraflarını Temizle</button>
+              <button class="btn btn-red" data-maint-confirm="cleanlog">Cihaz Loglarını Sil (cleanlog)</button>
+              <button class="btn btn-red" data-maint-confirm="cleanadmin">Yöneticileri Temizle (cleanadmin)</button>
+              <button class="btn btn-red" data-maint-confirm="cleanuser">Veritabanını Temizle (cleanuser)</button>
+              <button class="btn btn-red" data-maint-confirm="initsys">Menü Başlatma / Sıfırla (initsys)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div><h2 class="card-title">Ham WebSocket JSON Komutu</h2><div class="card-sub">Geliştirici testi için doğrudan JSON paket gönderimi</div></div></div>
+            <textarea class="input mono" id="rawJson" rows="4">{"cmd":"getdevcap"}</textarea>
+            <div style="margin-top:8px;display:flex;gap:8px;">
+              <button class="btn btn-sm" id="btnSendRaw">Gönder</button>
+              <button class="btn btn-ghost btn-sm" data-preset='{"cmd":"getdevinfo"}'>getdevinfo</button>
+              <button class="btn btn-ghost btn-sm" data-preset='{"cmd":"getdevlock"}'>getdevlock</button>
+            </div>
+            <pre class="console-box" id="rawReply" style="height:125px;margin-top:10px;"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2 class="card-title">Canlı WebSocket Protokol Akışı</h2><div class="card-sub">SC500D ile gerçek zamanlı TX / RX trafiği</div></div>
+            <label style="font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:6px;"><input type="checkbox" id="pauseConsole"> Akışı Duraklat</label>
+          </div>
+          <div class="console-box" id="liveConsole"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- STICKY SAVE BAR -->
+<div class="save-bar" id="saveBar">
+  <div><b>Kaydedilmemiş cihaz ayar değişiklikleri var.</b> <span style="color:var(--muted);font-size:12px;">Cihaza güvenli read-modify-write ile yazılacak.</span></div>
+  <div style="display:flex;gap:8px;">
+    <button class="btn btn-ghost btn-sm" id="btnDiscardDevInfo">Vazgeç</button>
+    <button class="btn btn-green btn-sm" id="btnSaveDevInfo">Cihaza Uygula</button>
+  </div>
+</div>
+
+<!-- RICH 3-TAB USER DETAIL / EDIT / 30s LIVE QR MODAL -->
+<div class="modal-backdrop" id="userModal">
+  <div class="modal modal-lg">
+    <div class="modal-head">
+      <h3 class="modal-title" id="userModalTitle">Kişi Profili &amp; Erişim Yönetimi</h3>
+      <button class="modal-close" data-close="userModal">&times;</button>
+    </div>
+
+    <div class="profile-banner">
+      <img id="mPhotoPreview" class="avatar avatar-lg" style="display:none;" alt="Yüz Fotoğrafı">
+      <div id="mPhotoPlaceholder" class="avatar avatar-lg">+</div>
+      <div style="flex:1;min-width:190px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <b id="mBannerName" style="font-size:16px;">Yeni Kullanıcı</b>
+          <span class="badge ok" id="mBannerStatus">Aktif</span>
+        </div>
+        <div id="mBannerMeta" style="font-size:12px;color:var(--muted);margin-top:3px;">Fotoğraf, kart, PIN ve 30 sn dinamik QR tek yerden yönetilir</div>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+          <label class="btn btn-ghost btn-sm" style="cursor:pointer;">
+            Yüz Fotoğrafı Seç
+            <input id="mPhoto" type="file" accept="image/jpeg,image/png" style="display:none;">
+          </label>
+          <button class="btn btn-red btn-sm" id="btnClearPhoto" type="button" style="display:none;">Fotoğrafı Kaldır</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="subtabs" id="userModalTabs" style="margin-bottom:14px;">
+      <button class="subtab active" data-umtab="profile">Profil &amp; Erişim</button>
+      <button class="subtab" data-umtab="totp" id="umTabTotp">Canlı 30 sn QR Kod</button>
+      <button class="subtab" data-umtab="history" id="umTabHistory">Geçiş Geçmişi</button>
+    </div>
+
+    <!-- Modal Tab 1: Profile & Edit -->
+    <div id="um-panel-profile" class="subpanel active">
+      <div class="form-grid">
+        <div class="field"><label>Kullanıcı ID (Sayısal)</label><input class="input mono" id="mId" type="number" placeholder="101"></div>
+        <div class="field"><label>Ad Soyad</label><input class="input" id="mName" placeholder="Ahmet Yılmaz"></div>
+        <div class="field"><label>Kişi Tipi</label>
+          <select class="input" id="mRole">
+            <option value="Ev Sahibi">Ev Sahibi</option>
+            <option value="Kiracı">Kiracı</option>
+            <option value="Sakin">Sakin</option>
+            <option value="Personel">Personel</option>
+            <option value="Yönetim">Yönetim</option>
+            <option value="Misafir">Misafir</option>
+          </select>
+        </div>
+        <div class="field"><label>Blok / Daire</label><input class="input" id="mApartment" placeholder="Örn: A Blok - D:12"></div>
+        <div class="field"><label>Telefon</label><input class="input mono" id="mPhone" placeholder="05xx xxx xx xx"></div>
+        <div class="field"><label>Araç Plakası (ANPR)</label><input class="input mono" id="mPlate" placeholder="34 ABC 123"></div>
+        <div class="field"><label>RFID / NFC Kart UID</label><input class="input mono" id="mCard" placeholder="Kart yoksa boş bırakın"></div>
+        <div class="field"><label>Şifre (PIN)</label>
+          <div class="pin-wrap">
+            <input class="input mono" id="mPin" type="password" placeholder="Opsiyonel">
+            <button class="btn btn-ghost btn-sm" type="button" id="btnTogglePin" title="Göster/Gizle">👁</button>
+          </div>
+        </div>
+        <div class="field"><label>Cihaz Yetkisi</label>
+          <select class="input" id="mAdmin"><option value="0">Normal Kullanıcı</option><option value="1">Yönetici</option><option value="2">Süper Kullanıcı</option></select>
+        </div>
+        <div class="field"><label>Haftalık Zaman Dilimi (1-8)</label><input class="input" id="mWeekzone" type="number" min="1" max="8" value="1"></div>
+        <div class="field"><label>Geçerlilik Başlangıcı</label><input class="input mono" id="mFrom" value="2020-01-01 00:00:00"></div>
+        <div class="field"><label>Geçerlilik Bitişi</label><input class="input mono" id="mTo" value="2099-12-31 23:59:59"></div>
+      </div>
+
+      <div class="grid-eq" style="margin-top:4px;margin-bottom:8px;">
+        <div class="toggle-row" style="margin-bottom:0;">
+          <div class="toggle-info"><div class="toggle-title">Hesap Aktif</div><div class="toggle-desc">Pasife alınırsa cihazda erişimi durdurulur</div></div>
+          <label class="switch"><input type="checkbox" id="mEnabled" checked><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row" style="margin-bottom:0;">
+          <div class="toggle-info"><div class="toggle-title">30 sn Dinamik QR Yetkisi</div><div class="toggle-desc">Bu kişi için dinamik QR ile geçişe izin ver</div></div>
+          <label class="switch"><input type="checkbox" id="mQrEnabled" checked><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <div class="field"><label>Güvenlik Notu</label><input class="input" id="mNotes" placeholder="Örn: Kart teslim edildi, misafir izni vb."></div>
+    </div>
+
+    <!-- Modal Tab 2: Live 30s Rotating TOTP QR -->
+    <div id="um-panel-totp" class="subpanel">
+      <div class="totp-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:6px;" id="totpUserTitle">Dinamik Geçiş QR Kodu</div>
+        <img id="totpQrImg" alt="30 Saniyelik Dinamik QR">
+        <div class="totp-bar-bg"><div class="totp-bar-fill" id="totpBarFill" style="width:100%;"></div></div>
+        <div class="totp-timer" id="totpCountdown">30 sn sonra yenilenecek</div>
+        <div class="qr-preview-code" id="totpQrCode" style="margin-top:6px;"></div>
+        <div style="margin-top:10px;display:flex;gap:6px;justify-content:center;">
+          <button class="btn btn-sm" type="button" id="btnCopyTotp">Kodu Kopyala</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="btnForceTotp" style="color:#0f172a;border-color:#cbd5e1;">Yenile</button>
+        </div>
+      </div>
+      <div style="text-align:center;font-size:12px;color:var(--muted);margin-top:8px;">
+        Bu QR kod HMAC-SHA256 zaman adımıyla her <b>30 saniyede bir</b> otomatik değişir ve <b>internet olmadan</b> Yerel Sunucu tarafından anında doğrulanır.
+      </div>
+    </div>
+
+    <!-- Modal Tab 3: User Access History -->
+    <div id="um-panel-history" class="subpanel">
+      <div class="table-wrap" style="max-height:320px;">
+        <table>
+          <thead><tr><th>Zaman</th><th>Cihaz</th><th>Tür</th><th>Detay</th><th>Foto</th></tr></thead>
+          <tbody id="umHistoryTable"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-close="userModal">Kapat</button>
+      <button class="btn btn-green" id="btnSubmitUser">Kaydet &amp; Cihaza Senkronla</button>
+    </div>
+  </div>
+</div>
+
+<!-- CONFIRM MODAL -->
+<div class="modal-backdrop" id="confirmModal">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-head">
+      <h3 class="modal-title" id="confirmTitle">Onay</h3>
+      <button class="modal-close" data-close="confirmModal">&times;</button>
+    </div>
+    <p id="confirmBody" style="color:var(--text-2);line-height:1.5;margin:0;"></p>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-close="confirmModal">Vazgeç</button>
+      <button class="btn btn-red" id="confirmOkBtn">Onayla</button>
+    </div>
+  </div>
+</div>
+
+<!-- MEDIA LIGHTBOX MODAL -->
+<div class="modal-backdrop" id="mediaModal">
+  <div class="modal" style="max-width:380px;text-align:center;">
+    <div class="modal-head">
+      <h3 class="modal-title" id="mediaTitle">Önizleme</h3>
+      <button class="modal-close" data-close="mediaModal">&times;</button>
+    </div>
+    <img id="mediaImg" style="max-width:100%;border-radius:10px;background:#fff;padding:8px;" alt="Önizleme">
+    <div id="mediaCaption" class="mono" style="margin-top:10px;color:var(--text-2);word-break:break-all;"></div>
+  </div>
+</div>
+
+<div class="toast-stack" id="toasts"></div>
+
+<script type="module" src="/static/js/app.js?v=5"></script>
+</body>
+</html>

@@ -124,3 +124,14 @@ tools/demo_seed/out/
 
 # Yerel analiz, paket, kanit ve geri donus dosyalari.
 /work/
+
+# SC500D Yerel Sunucu (kapi_qr): sanal ortam, yerel DB, canli fotograflar, gizli config ve uretici SDK ikilileri
+/kapi_qr/sc500_server/.venv/
+/kapi_qr/sc500_server/__pycache__/
+/kapi_qr/sc500_server/*.db
+/kapi_qr/sc500_server/*.db-wal
+/kapi_qr/sc500_server/*.db-shm
+/kapi_qr/sc500_server/config.json
+/kapi_qr/sc500_server/photos/
+/kapi_qr/ai-java/
+/kapi_qr/C-desktop/
