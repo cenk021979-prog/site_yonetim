@@ -280,6 +280,9 @@ class RemoteCloudBridge:
                 door_id=int(d["door_id"]) if d.get("door_id") is not None else None,
             )
 
+        if "revoked_users" in resp and isinstance(resp.get("revoked_users"), list):
+            self.storage.set_revoked_user_codes(resp["revoked_users"])
+
         if resp.get("cursor") is not None and str(resp.get("cursor")) != "":
             self.storage.set_setting("last_remote_user_cursor", str(resp["cursor"]))
 

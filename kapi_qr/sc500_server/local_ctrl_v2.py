@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import ipaddress
 import json
+import re
 import secrets
 import socket
 import time
@@ -39,6 +41,14 @@ KAT_UID = "240AC4E2E001"
 KAT_CH = "0123456789abcdef"
 KAT_SIG_OPEN = "92f22b8a741bcc00b1aec15ff573b6ee4d48edea1bba959807489eb3c6fed5f4"
 KAT_SIG_PULSE = "3bb6390fa9c7a2135232000306e9a6293e38fabd736edcf7400ecd55c597b881"
+
+# Public LOCALCTRL_V3 KAT vectors (from kapi_qr/test_vectors/localctrl_v3.json; not real tokens).
+KAT_V3_USER_CODE = 1042
+KAT_V3_USER_KEY = "889b4e52828317d65e5e488c221059723db206d64e60cccd4b484bf640b72b76"
+KAT_V3_SIG_OPEN = "e2bcca1c72c472b7c0db132b56e559779cb8ce4ada128f39c6aae1ccd52250be"
+KAT_V3_SIG_PULSE = "f8b82162e8ae2913920e3f6ee713083ddf14c06f442781c36829b6b90996ed3a"
+
+_USER_CODE_RE = re.compile(r"^[1-9][0-9]{0,11}$")
 
 
 def _is_lower_hex(value: Any, length: int) -> bool:
@@ -67,6 +77,48 @@ def run_kat() -> bool:
             return False
         sig_pulse = compute_local_v2_signature(KAT_TOKEN, "pulse", KAT_UID, KAT_CH)
         if not hmac.compare_digest(sig_pulse, KAT_SIG_PULSE):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def normalize_user_code(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, bool):
+        return None
+    s = str(value).strip()
+    return s if _USER_CODE_RE.match(s) else None
+
+
+def derive_local_v3_user_key(door_token: str, user_code: Any) -> str:
+    """Derives lowerhex(HMAC-SHA256(UTF-8(door_token), 'LCv3-user|' + user_code))."""
+    u_str = normalize_user_code(user_code)
+    if not door_token or not u_str:
+        return ""
+    msg = f"LCv3-user|{u_str}".encode("utf-8")
+    return hmac.new(door_token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def compute_local_v3_signature(user_key: str, action: str, uid: str, ch: str, user_code: Any) -> str:
+    """Computes lowerhex(HMAC-SHA256(UTF-8(user_key), action + '3|' + UID_UPPER + '|' + ch + '|' + user_code))."""
+    u_str = normalize_user_code(user_code)
+    if not user_key or not u_str or action not in ("open", "pulse") or not uid or not ch:
+        return ""
+    msg = f"{action}3|{uid.strip().upper()}|{ch}|{u_str}".encode("utf-8")
+    return hmac.new(user_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def run_kat_v3() -> bool:
+    """Runs LOCALCTRL_V3 Known-Answer Test. Fail-closed."""
+    try:
+        user_key = derive_local_v3_user_key(KAT_TOKEN, KAT_V3_USER_CODE)
+        if not hmac.compare_digest(user_key, KAT_V3_USER_KEY):
+            return False
+        sig_open = compute_local_v3_signature(user_key, "open", KAT_UID, KAT_CH, KAT_V3_USER_CODE)
+        if not hmac.compare_digest(sig_open, KAT_V3_SIG_OPEN):
+            return False
+        sig_pulse = compute_local_v3_signature(user_key, "pulse", KAT_UID, KAT_CH, KAT_V3_USER_CODE)
+        if not hmac.compare_digest(sig_pulse, KAT_V3_SIG_PULSE):
             return False
         return True
     except Exception:
@@ -128,6 +180,8 @@ class LocalCtrlV2DeviceState:
     ch_started_at: float = 0.0
     last_accept_valid: bool = False
     last_accept_action: str = ""
+    last_accept_version: int = 2
+    last_accept_user_code: str = ""
     last_accept_ch: str = ""
     last_accept_sig: str = ""
     last_accept_at: float = 0.0
@@ -153,11 +207,21 @@ class LocalCtrlV2DeviceState:
         if self.last_accept_valid and (now - self.last_accept_at) >= DUP_WINDOW_SEC:
             self.last_accept_valid = False
 
-    def is_duplicate(self, action: str, ch: str, sig: str, now: float) -> bool:
+    def is_duplicate(
+        self,
+        action: str,
+        ch: str,
+        sig: str,
+        now: float,
+        version: int = 2,
+        user_code: str = "",
+    ) -> bool:
         if not (self.last_accept_valid and (now - self.last_accept_at) < DUP_WINDOW_SEC):
             return False
         return (
             action == self.last_accept_action
+            and version == self.last_accept_version
+            and user_code == self.last_accept_user_code
             and hmac.compare_digest(ch, self.last_accept_ch)
             and hmac.compare_digest(sig, self.last_accept_sig)
         )
@@ -167,9 +231,19 @@ class LocalCtrlV2DeviceState:
         onceki = bool(self.prev_ch) and hmac.compare_digest(ch, self.prev_ch)
         return guncel or onceki
 
-    def record_accepted(self, action: str, ch: str, sig: str, now: float) -> None:
+    def record_accepted(
+        self,
+        action: str,
+        ch: str,
+        sig: str,
+        now: float,
+        version: int = 2,
+        user_code: str = "",
+    ) -> None:
         self.reset_challenge(now)
         self.last_accept_action = action
+        self.last_accept_version = version
+        self.last_accept_user_code = user_code
         self.last_accept_ch = ch
         self.last_accept_sig = sig
         self.last_accept_at = now
@@ -216,7 +290,7 @@ class LocalCtrlV2Server:
         self.allow_loopback = allow_loopback
         self._open_door_fn = open_door_fn
         self._clock = clock or time.monotonic
-        self.hmac_ok = run_kat()
+        self.hmac_ok = run_kat() and run_kat_v3()
         self._states: dict[str, LocalCtrlV2DeviceState] = {}
         self._busy_uids: set[str] = set()
         self._transport: Optional[asyncio.DatagramTransport] = None
@@ -277,6 +351,9 @@ class LocalCtrlV2Server:
             resp["nonce"] = str(nonce)
         return resp
 
+    def _supported_protos(self) -> list[int]:
+        return [2, 3] if getattr(self.cfg, "local_ctrl_accept_v2", True) else [3]
+
     def build_beacon_payload(self, dev: dict) -> dict:
         state = self._get_state(dev["local_uid"])
         return {
@@ -285,10 +362,11 @@ class LocalCtrlV2Server:
             "rssi": -40,
             "ch": state.ch,
             "hw": "sc500d",
+            "proto": self._supported_protos(),
         }
 
     def send_beacons_once(self) -> int:
-        if not self._transport or not self.hmac_ok:
+        if self.allow_loopback or not self._transport or not self.hmac_ok:
             return 0
         sent = 0
         broadcasts = _discover_broadcast_addresses()
@@ -385,6 +463,7 @@ class LocalCtrlV2Server:
                     "ch": state.ch,
                     "hw": "sc500d",
                     "port": self.port,
+                    "proto": self._supported_protos(),
                 },
                 addr,
             )
@@ -396,6 +475,7 @@ class LocalCtrlV2Server:
         ch = decoded.get("ch")
         sig = decoded.get("sig")
         nonce = decoded.get("nonce")
+        raw_version = decoded.get("v")
         now = self._clock()
         uid = dev["local_uid"]
         state = self._get_state(uid)
@@ -416,11 +496,49 @@ class LocalCtrlV2Server:
             )
             return
 
+        # Protocol version selection: v=3 or legacy v2 (v omitted / v=2)
+        if raw_version == 3:
+            proto_version = 3
+        elif raw_version is None or raw_version == 2:
+            if not getattr(self.cfg, "local_ctrl_accept_v2", True):
+                self._send_json(
+                    self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                    addr,
+                )
+                return
+            proto_version = 2
+        else:
+            self._send_json(
+                self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                addr,
+            )
+            return
+
+        user_code_str = ""
+        user_code_int: Optional[int] = None
+        if proto_version == 3:
+            u_norm = normalize_user_code(decoded.get("u"))
+            if not u_norm:
+                self._send_json(
+                    self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                    addr,
+                )
+                return
+            user_code_str = u_norm
+            user_code_int = int(u_norm)
+            if self.storage and hasattr(self.storage, "get_revoked_user_codes"):
+                if user_code_int in self.storage.get_revoked_user_codes():
+                    self._send_json(
+                        self._with_nonce({"ok": False, "error": "user_revoked", "device_uid": uid}, nonce),
+                        addr,
+                    )
+                    return
+
         ch_ok = _is_lower_hex(ch, CH_LENGTH)
         sig_ok = _is_lower_hex(sig, SIG_LENGTH)
 
         # (2) Duplicate check BEFORE challenge validation (ch was already rotated on accept)
-        if ch_ok and sig_ok and state.is_duplicate(action, ch, sig, now):
+        if ch_ok and sig_ok and state.is_duplicate(action, ch, sig, now, version=proto_version, user_code=user_code_str):
             self._send_json(
                 self._with_nonce({"ok": True, "duplicate": True, "device_uid": uid}, nonce),
                 addr,
@@ -446,7 +564,12 @@ class LocalCtrlV2Server:
             )
             return
 
-        expected = compute_local_v2_signature(dev["token"], action, uid, ch)
+        if proto_version == 3:
+            user_key = derive_local_v3_user_key(dev["token"], user_code_str)
+            expected = compute_local_v3_signature(user_key, action, uid, ch, user_code_str)
+        else:
+            expected = compute_local_v2_signature(dev["token"], action, uid, ch)
+
         if not expected or not hmac.compare_digest(expected, sig):
             self._send_json(
                 self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
@@ -463,9 +586,30 @@ class LocalCtrlV2Server:
             return
 
         self._busy_uids.add(uid)
-        task = asyncio.create_task(self._execute_open(dev, state, action, ch, sig, nonce, addr))
+        task = asyncio.create_task(
+            self._execute_open(dev, state, action, ch, sig, nonce, addr, proto_version, user_code_str, user_code_int)
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    async def _invoke_open_fn(
+        self,
+        open_fn: OpenDoorFn,
+        sn: str,
+        reason: str,
+        user_code: Optional[int],
+    ) -> dict:
+        try:
+            sig_params = inspect.signature(open_fn).parameters
+            accepts_user_code = "user_code" in sig_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_user_code = False
+
+        if accepts_user_code:
+            return await open_fn(sn, 1, "sc500_app_local", reason, user_code=user_code)  # type: ignore[call-arg]
+        return await open_fn(sn, 1, "sc500_app_local", reason)
 
     async def _execute_open(
         self,
@@ -476,12 +620,16 @@ class LocalCtrlV2Server:
         sig: str,
         nonce: Any,
         addr: tuple[str, int],
+        proto_version: int = 2,
+        user_code_str: str = "",
+        user_code_int: Optional[int] = None,
     ) -> None:
         uid = dev["local_uid"]
         sn = dev["sn"]
         try:
             open_fn = self._open_door_fn or self.sc500_mgr.open_door
-            res = await open_fn(sn, 1, "sc500_app_local", f"localctrl_v2 {action}")
+            reason = f"localctrl_v{proto_version} {action}"
+            res = await self._invoke_open_fn(open_fn, sn, reason, user_code_int)
             if not res or not res.get("ok"):
                 self._send_json(
                     self._with_nonce({"ok": False, "error": "role_mesgul", "device_uid": uid}, nonce),
@@ -499,7 +647,7 @@ class LocalCtrlV2Server:
             self._busy_uids.discard(uid)
 
         # (6) Success: rotate challenge immediately and record duplicate window
-        state.record_accepted(action, ch, sig, self._clock())
+        state.record_accepted(action, ch, sig, self._clock(), version=proto_version, user_code=user_code_str)
         self._send_json(
             self._with_nonce({"ok": True, "device_uid": uid, "hw": "sc500d"}, nonce),
             addr,

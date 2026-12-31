@@ -1,0 +1,39 @@
+{
+  "protocol": "LOCALCTRL_V3",
+  "version": 3,
+  "key_derivation": "lowerhex(HMAC-SHA256(key=UTF-8(door_token), msg=UTF-8('LCv3-user|' + user_code)))",
+  "signature": "lowerhex(HMAC-SHA256(key=UTF-8(user_key), msg=UTF-8(action + '3|' + UID_UPPER + '|' + ch + '|' + user_code)))",
+  "note": "Public test vectors only; NOT real tokens.",
+  "vectors": [
+    {
+      "name": "kat_open_1042",
+      "door_token": "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE",
+      "uid": "240AC4E2E001",
+      "ch": "0123456789abcdef",
+      "user_code": 1042,
+      "action": "open",
+      "expected_user_key": "889b4e52828317d65e5e488c221059723db206d64e60cccd4b484bf640b72b76",
+      "expected_sig": "e2bcca1c72c472b7c0db132b56e559779cb8ce4ada128f39c6aae1ccd52250be"
+    },
+    {
+      "name": "kat_pulse_1042",
+      "door_token": "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE",
+      "uid": "240AC4E2E001",
+      "ch": "0123456789abcdef",
+      "user_code": 1042,
+      "action": "pulse",
+      "expected_user_key": "889b4e52828317d65e5e488c221059723db206d64e60cccd4b484bf640b72b76",
+      "expected_sig": "f8b82162e8ae2913920e3f6ee713083ddf14c06f442781c36829b6b90996ed3a"
+    },
+    {
+      "name": "sc500d_open_77",
+      "door_token": "f4testtoken0123456789abcdef0123456789abcdef012345",
+      "uid": "SC500D_R11033",
+      "ch": "fedcba9876543210",
+      "user_code": 77,
+      "action": "open",
+      "expected_user_key": "525fcd4d5bbc519164bee794397899c560c2d72c87402f685b158b2c860fd87f",
+      "expected_sig": "4eef7f171a02298362dbb37d1b94f38ced3d43964d930321d166febf1f0fe689"
+    }
+  ]
+}

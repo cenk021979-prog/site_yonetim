@@ -20,6 +20,7 @@ import {
   bridgeNotFound,
   conflictError,
   decryptSc500Secret,
+  deriveLocalV3UserKey,
   doorNotFound,
   encryptSc500Secret,
   formatBridgeKey,
@@ -291,6 +292,30 @@ export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
     [bridge.id, bridge.siteCode],
   );
 
+  // LOCALCTRL_V3 iptal listesi: aktif kaydı kalmayan ve en az bir pasif kaydı bulunan user_code'lar.
+  // Takma ad `revoked_user_code` eski test mock'larındaki enrollment satırlarının yanlışlıkla eşleşmesini önler.
+  const revokedRes = await db.query(
+    `SELECT DISTINCT user_code AS revoked_user_code
+       FROM sc500_enrollments
+      WHERE site_code = $1
+        AND user_code IS NOT NULL
+        AND is_active = FALSE
+        AND user_code NOT IN (
+          SELECT user_code FROM sc500_enrollments
+           WHERE site_code = $1 AND is_active = TRUE AND user_code IS NOT NULL
+        )
+      ORDER BY revoked_user_code ASC`,
+    [bridge.siteCode],
+  );
+  const revokedUsers = [];
+  for (const r of revokedRes.rows ?? []) {
+    if (r.revoked_user_code === undefined || r.revoked_user_code === null) continue;
+    const code = Number(r.revoked_user_code);
+    if (Number.isSafeInteger(code) && code > 0) {
+      revokedUsers.push(code);
+    }
+  }
+
   let nextCursor = since;
   const enrollments = (enrollRes.rows ?? []).map((r) => {
     const ver = Number(r.version);
@@ -338,6 +363,7 @@ export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
     enrollments,
     cards,
     devices,
+    revoked_users: revokedUsers,
   };
 }
 
@@ -776,7 +802,7 @@ function isFreshTimestamp(value, nowMs = Date.now(), windowMs = SC500_ONLINE_WIN
 }
 
 export async function getSc500LocalControlForDoor(
-  { siteCode, doorId, allowLocal = true },
+  { siteCode, doorId, allowLocal = true, userCode = null },
   db = pool,
   { isPlatformActive = isModuleActiveOnPlatform, nowMs = Date.now() } = {},
 ) {
@@ -812,6 +838,19 @@ export async function getSc500LocalControlForDoor(
   const online = isFreshTimestamp(row.bridge_last_seen_at, nowMs)
     && isFreshTimestamp(row.last_seen_at, nowMs);
   const localIp = row.local_ip ?? null;
+  const localControl = {
+    token,
+    ip: localIp,
+    port: 8765,
+    available: allowLocal === true && Boolean(token),
+  };
+
+  const parsedUserCode = Number(userCode);
+  if (allowLocal === true && token && Number.isSafeInteger(parsedUserCode) && parsedUserCode > 0) {
+    localControl.proto = 3;
+    localControl.user_code = parsedUserCode;
+    localControl.user_key = deriveLocalV3UserKey(token, parsedUserCode);
+  }
 
   return {
     device_uid: row.local_uid,
@@ -820,12 +859,7 @@ export async function getSc500LocalControlForDoor(
     online,
     local_ip: localIp,
     last_seen_at: isoOrNull(row.last_seen_at),
-    local_control: {
-      token,
-      ip: localIp,
-      port: 8765,
-      available: allowLocal === true && Boolean(token),
-    },
+    local_control: localControl,
   };
 }
 

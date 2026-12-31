@@ -184,6 +184,28 @@ class BridgeStorage:
             )
             self.conn.commit()
 
+    def get_revoked_user_codes(self) -> set[int]:
+        raw = self.get_setting("revoked_user_codes", "[]")
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return set()
+        if not isinstance(data, list):
+            return set()
+        out: set[int] = set()
+        for item in data:
+            try:
+                val = int(item)
+                if val > 0:
+                    out.add(val)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def set_revoked_user_codes(self, codes) -> None:
+        cleaned = sorted({int(c) for c in (codes or []) if str(c).strip().isdigit() and int(c) > 0})
+        self.set_setting("revoked_user_codes", json.dumps(cleaned))
+
     def _next_user_version_locked(self) -> int:
         row = self.conn.execute("SELECT value FROM settings WHERE key='user_version_seq'").fetchone()
         next_ver = (int(row["value"]) if row else 0) + 1

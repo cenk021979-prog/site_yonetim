@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import {
   bridgeKeyFromHeaders,
   bridgeKeyMatches,
+  computeLocalV3Signature,
   decryptSc500Secret,
+  deriveLocalV3UserKey,
   encryptSc500Secret,
   formatBridgeKey,
   generateBridgeKey,
@@ -410,5 +412,109 @@ describe('F4: getSc500LocalControlForDoor & rotateSc500TokensForSite', () => {
     assert.ok(updates[0].tokenEnc.startsWith('v1:'));
     assert.ok(updates[1].tokenEnc.startsWith('v1:'));
     assert.notEqual(updates[0].tokenEnc, updates[1].tokenEnc);
+  });
+});
+
+describe('F4b: LOCALCTRL_V3 cross-language vectors, user_key, revocation & attribution', () => {
+  it('deriveLocalV3UserKey & computeLocalV3Signature match kapi_qr/test_vectors/localctrl_v3.json', () => {
+    const raw = readFileSync(path.join(here, '..', '..', 'kapi_qr', 'test_vectors', 'localctrl_v3.json'), 'utf8');
+    const data = JSON.parse(raw);
+    assert.equal(data.version, 3);
+    for (const v of data.vectors) {
+      const userKey = deriveLocalV3UserKey(v.door_token, v.user_code);
+      assert.equal(userKey, v.expected_user_key, `${v.name} user_key`);
+      const sig = computeLocalV3Signature({
+        userKey,
+        uid: v.uid,
+        challenge: v.ch,
+        userCode: v.user_code,
+        action: v.action,
+      });
+      assert.equal(sig, v.expected_sig, `${v.name} sig`);
+    }
+  });
+
+  it('getSc500LocalControlForDoor includes proto=3/user_code/user_key only when allowed', async () => {
+    const rawToken = 'f4testtoken0123456789abcdef0123456789abcdef012345';
+    const enc = encryptSc500Secret(rawToken);
+    const nowMs = Date.parse('2026-12-31T10:00:00Z');
+    const fakeDb = {
+      query: async () => ({
+        rows: [{
+          device_sn: 'SC500D R11033',
+          local_uid: 'SC500D_R11033',
+          local_ip: '192.168.1.112',
+          local_control_token_enc: enc,
+          last_seen_at: new Date(nowMs - 10_000),
+          bridge_last_seen_at: new Date(nowMs - 10_000),
+        }],
+      }),
+    };
+    const allowed = await getSc500LocalControlForDoor(
+      { siteCode: 1001, doorId: 5, allowLocal: true, userCode: 77 },
+      fakeDb,
+      { isPlatformActive: async () => true, nowMs },
+    );
+    assert.equal(allowed.local_control.proto, 3);
+    assert.equal(allowed.local_control.user_code, 77);
+    assert.equal(allowed.local_control.user_key, deriveLocalV3UserKey(rawToken, 77));
+
+    const denied = await getSc500LocalControlForDoor(
+      { siteCode: 1001, doorId: 5, allowLocal: false, userCode: 77 },
+      fakeDb,
+      { isPlatformActive: async () => true, nowMs },
+    );
+    assert.equal(denied.local_control.user_key, undefined);
+    assert.equal(denied.local_control.token, null);
+  });
+
+  it('syncBridgeCredentials returns revoked_users array', async () => {
+    const fakeDb = {
+      query: async (sql) => {
+        if (sql.includes('revoked_user_code')) {
+          return { rows: [{ revoked_user_code: 55 }, { revoked_user_code: 88 }] };
+        }
+        return { rows: [] };
+      },
+    };
+    const res = await syncBridgeCredentials({ id: 1, siteCode: 100 }, { since: '0' }, fakeDb);
+    assert.deepEqual(res.revoked_users, [55, 88]);
+  });
+
+  it('ingestEventsBatch resolves user_code to full name for sc500_app_local', async () => {
+    const logged = [];
+    const fakeDb = {
+      query: async (sql) => {
+        if (sql.includes('FROM sc500_bridge_devices')) {
+          return { rows: [{ device_sn: 'SC500D R11033', door_id: 5, door_name: 'Ana Kapı' }] };
+        }
+        if (sql.includes('INSERT INTO sc500_bridge_events')) {
+          return { rows: [{ id: 1 }] };
+        }
+        if (sql.includes('FROM users WHERE user_code')) {
+          return { rows: [{ full_name: 'Zeynep Kaya' }] };
+        }
+        return { rows: [] };
+      },
+    };
+    const r = await ingestEventsBatch({ id: 1, siteCode: 100 }, {
+      events: [{
+        event_uid: 'lc3-evt-1',
+        sn: 'SC500D R11033',
+        kind: 'remote_open',
+        event_time: '2026-12-31T10:00:00Z',
+        user_code: 77,
+        access: 1,
+        source: 'sc500_app_local',
+      }],
+    }, {
+      db: fakeDb,
+      logDoorAccess: async (entry) => logged.push(entry),
+    });
+    assert.equal(r.accepted, 1);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].triggerType, 'sc500_app_local');
+    assert.equal(logged[0].userCode, 77);
+    assert.equal(logged[0].userName, 'Zeynep Kaya');
   });
 });

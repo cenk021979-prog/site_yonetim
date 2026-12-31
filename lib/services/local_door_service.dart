@@ -77,6 +77,7 @@ class CachedDeviceLocation {
     required this.lastSeen,
     this.rssi,
     this.challenge,
+    this.supportedProtos,
   });
 
   final String deviceUid;
@@ -88,6 +89,11 @@ class CachedDeviceLocation {
   /// Cihazın en son duyurduğu tek kullanımlık challenge (`ch`, 16 küçük hex); beacon / keşif / `challenge`
   /// hata yanıtından gelir. Yerel kontrol protokolü v2: açma imzası bu değere bağlıdır.
   final String? challenge;
+
+  /// Cihazın beacon/keşif yanıtında duyurduğu protokol sürümleri (örn. `[2, 3]`). Null ise eski v2 cihazı.
+  final List<int>? supportedProtos;
+
+  bool get supportsV3 => supportedProtos?.contains(3) ?? false;
 
   bool get isFresh =>
       DateTime.now().difference(lastSeen).inSeconds < 60;
@@ -274,6 +280,12 @@ class LocalDoorService {
 
       final seenAt = now ?? DateTime.now();
       final rawCh = decoded['ch'];
+      final rawProto = decoded['proto'];
+      List<int>? protos;
+      if (rawProto is List) {
+        final parsed = rawProto.whereType<num>().map((e) => e.toInt()).toList();
+        if (parsed.isNotEmpty) protos = parsed;
+      }
       final location = CachedDeviceLocation(
         deviceUid: uid,
         ip: sourceIp,
@@ -281,6 +293,7 @@ class LocalDoorService {
         lastSeen: seenAt,
         rssi: rssi,
         challenge: rawCh is String && _challengePattern.hasMatch(rawCh) ? rawCh : null,
+        supportedProtos: protos,
       );
       _putLocation(location);
       debugPrint('[YerelKapi] Beacon alındı -> UID: $uid, IP: $sourceIp');
@@ -310,6 +323,7 @@ class LocalDoorService {
       lastSeen: ch != null ? DateTime.now() : cur.lastSeen,
       rssi: cur.rssi,
       challenge: ch,
+      supportedProtos: cur.supportedProtos,
     );
   }
 
@@ -465,6 +479,79 @@ class LocalDoorService {
     final key = utf8.encode(token);
     final message = utf8.encode('$action|${uid.trim().toUpperCase()}|$challenge');
     return Hmac(sha256, key).convert(message).toString();
+  }
+
+  /// LOCALCTRL_V3 kişi anahtarı türetme: `lowerhex(HMAC-SHA256(key = UTF-8(doorToken), msg = "LCv3-user|userCode"))`.
+  static String deriveLocalV3UserKey({
+    required String doorToken,
+    required int userCode,
+  }) {
+    final key = utf8.encode(doorToken);
+    final message = utf8.encode('LCv3-user|$userCode');
+    return Hmac(sha256, key).convert(message).toString();
+  }
+
+  /// LOCALCTRL_V3 imzası: `lowerhex(HMAC-SHA256(key = UTF-8(userKey), msg = "${action}3|UID_BÜYÜK|ch|userCode"))`.
+  static String localOpenSignatureV3({
+    required String userKey,
+    required String uid,
+    required String challenge,
+    required int userCode,
+    String action = 'open',
+  }) {
+    final key = utf8.encode(userKey);
+    final message = utf8.encode('${action}3|${uid.trim().toUpperCase()}|$challenge|$userCode');
+    return Hmac(sha256, key).convert(message).toString();
+  }
+
+  /// Keşif (discover) yanıtındaki `proto` dizisi (örn. `[2, 3]`).
+  @visibleForTesting
+  static List<int>? parseDiscoveryProtos(Datagram dg, String expectedUid) {
+    try {
+      if (parseDiscoveryReply(dg, expectedUid) == null) {
+        return null;
+      }
+      final decoded = jsonDecode(utf8.decode(dg.data, allowMalformed: true));
+      if (decoded is! Map) return null;
+      final rawProto = decoded['proto'];
+      if (rawProto is! List) return null;
+      final parsed = rawProto.whereType<num>().map((e) => e.toInt()).toList();
+      return parsed.isEmpty ? null : parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _isUserRevokedReply({
+    required Datagram datagram,
+    required String expectedIp,
+    required int expectedPort,
+    required String expectedUid,
+    required String nonce,
+  }) {
+    try {
+      if (datagram.address.address != expectedIp ||
+          datagram.port != expectedPort ||
+          datagram.data.isEmpty ||
+          datagram.data.length > _maxDatagramBytes) {
+        return false;
+      }
+      final decoded = jsonDecode(utf8.decode(datagram.data, allowMalformed: true));
+      if (decoded is! Map || decoded['ok'] != false || decoded['error'] != 'user_revoked') {
+        return false;
+      }
+      final respUid = decoded['device_uid'];
+      if (respUid is! String || respUid.trim().toUpperCase() != expectedUid.trim().toUpperCase()) {
+        return false;
+      }
+      final respNonce = decoded['nonce'];
+      if (respNonce != null && respNonce.toString() != nonce) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static String _generateNonce() {
@@ -664,8 +751,8 @@ class LocalDoorService {
         message: 'Cihaz kimliği bulunamadı.',
       );
     }
-    // C4: token yoksa yerel kontrol KAPALI (fail-closed). Ağa hiç çıkmadan buluta düş.
-    if (!access.hasToken) {
+    // C4: token veya v3 kimliği yoksa yerel kontrol KAPALI (fail-closed). Ağa hiç çıkmadan buluta düş.
+    if (!access.hasToken && !access.hasV3Credentials) {
       return const LocalDoorOpenResult(
         ok: false,
         ip: null,
@@ -784,6 +871,7 @@ class LocalDoorService {
                   port: dg.port,
                   lastSeen: DateTime.now(),
                   challenge: parseDiscoveryChallenge(dg, cleanUid),
+                  supportedProtos: parseDiscoveryProtos(dg, cleanUid),
                 ));
                 debugPrint('[YerelKapi] UDP Keşif ile cihaz bulundu -> $ip ($cleanUid)');
                 if (!completer.isCompleted) completer.complete(ip);
@@ -838,8 +926,8 @@ class LocalDoorService {
     InternetAddress? wifiAddress,
   }) async {
     final targetUid = access.deviceUid.trim().toUpperCase();
-    // C4: token olmadan açma paketi ASLA gönderilmez; hedef yalnızca özel ağ adresi olabilir.
-    if (!access.hasToken || !targetFilter(ip)) {
+    // C4: token veya v3 kimliği olmadan açma paketi ASLA gönderilmez; hedef yalnızca özel ağ adresi olabilir.
+    if ((!access.hasToken && !access.hasV3Credentials) || !targetFilter(ip)) {
       return false;
     }
     final targetPort = _sanitizePort(access.port);
@@ -861,19 +949,44 @@ class LocalDoorService {
     // Yanıtı bu isteğe bağlamak için tek kullanımlık nonce (cihaz yankılar).
     final nonce = _generateNonce();
     final cached = getCachedDevice(targetUid);
+    final useV3 = (cached?.supportsV3 ?? false) && access.hasV3Credentials;
+    if (!useV3 && !access.hasToken) {
+      return false;
+    }
     var challenge = (cached != null && cached.ip == ip) ? (cached.freshChallenge ?? '') : '';
     var retried = false;
 
-    List<int> buildPayload(String ch) => utf8.encode(jsonEncode({
+    List<int> buildPayload(String ch) {
+      if (useV3) {
+        return utf8.encode(jsonEncode({
           'action': 'open',
+          'v': 3,
           'target_uid': targetUid,
           'device_uid': targetUid,
           'ch': ch,
+          'u': '${access.userCode}',
           'sig': ch.isEmpty
               ? ''
-              : localOpenSignature(token: access.token, uid: targetUid, challenge: ch),
+              : localOpenSignatureV3(
+                  userKey: access.userKey!,
+                  uid: targetUid,
+                  challenge: ch,
+                  userCode: access.userCode!,
+                ),
           'nonce': nonce,
         }));
+      }
+      return utf8.encode(jsonEncode({
+        'action': 'open',
+        'target_uid': targetUid,
+        'device_uid': targetUid,
+        'ch': ch,
+        'sig': ch.isEmpty
+            ? ''
+            : localOpenSignature(token: access.token, uid: targetUid, challenge: ch),
+        'nonce': nonce,
+      }));
+    }
 
     final completer = Completer<bool>();
     final activeSockets = <RawDatagramSocket>[];
@@ -914,6 +1027,16 @@ class LocalDoorService {
             debugPrint('[YerelKapi] UDP açma yanıtı doğrulandı ($ip)');
             _storeChallenge(targetUid, null); // cihaz başarılı açmada challenge'ı yeniler
             if (!completer.isCompleted) completer.complete(true);
+            return;
+          }
+          if (_isUserRevokedReply(
+            datagram: dg,
+            expectedIp: targetAddress.address,
+            expectedPort: targetPort,
+            expectedUid: targetUid,
+            nonce: nonce,
+          )) {
+            if (!completer.isCompleted) completer.complete(false);
             return;
           }
           if (!retried && !completer.isCompleted) {

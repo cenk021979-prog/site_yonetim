@@ -336,3 +336,40 @@ export function generateGq1Qr({ secret, siteCode, enrollid, step = null, period 
     remaining_sec: p - (unixSec % p),
   };
 }
+
+// --- LOCALCTRL_V3 (F4b): Kişiye Özel Türetilmiş Anahtar ve Kullanıcı Kimlikli İmza ---
+
+const LOCAL_V3_USER_CODE_RE = /^[1-9][0-9]{0,11}$/;
+
+export function normalizeLocalV3UserCode(userCode) {
+  const str = String(userCode ?? '').trim();
+  return LOCAL_V3_USER_CODE_RE.test(str) ? str : null;
+}
+
+export function deriveLocalV3UserKey(doorToken, userCode) {
+  const token = String(doorToken ?? '');
+  const uStr = normalizeLocalV3UserCode(userCode);
+  if (!token || !uStr) {
+    throw new Error('LOCALCTRL_V3 user_key türetimi için geçerli doorToken ve userCode zorunludur.');
+  }
+  return createHmac('sha256', Buffer.from(token, 'utf8'))
+    .update(`LCv3-user|${uStr}`, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+}
+
+export function computeLocalV3Signature({ userKey, uid, challenge, userCode, action = 'open' }) {
+  const key = String(userKey ?? '');
+  const uStr = normalizeLocalV3UserCode(userCode);
+  const cleanUid = String(uid ?? '').trim().toUpperCase();
+  const ch = String(challenge ?? '');
+  const act = String(action ?? '').trim().toLowerCase();
+  if (!key || !uStr || !cleanUid || !ch || (act !== 'open' && act !== 'pulse')) {
+    throw new Error('LOCALCTRL_V3 imza üretimi için geçersiz parametre.');
+  }
+  const msg = `${act}3|${cleanUid}|${ch}|${uStr}`;
+  return createHmac('sha256', Buffer.from(key, 'utf8'))
+    .update(msg, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+}

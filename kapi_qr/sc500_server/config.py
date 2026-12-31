@@ -23,9 +23,10 @@ class BridgeConfig:
     local_api_key: str = ""  # Optional: if set, external Flutter/API clients send Bearer or X-Api-Key
     cors_allowed_origins: str = "*"
 
-    # Local UDP door control (SmartKeyPass LOCALCTRL_V2 compatible)
+    # Local UDP door control (SmartKeyPass LOCALCTRL_V2 + LOCALCTRL_V3 compatible)
     local_ctrl_enabled: bool = True
     local_ctrl_port: int = 8765
+    local_ctrl_accept_v2: bool = True
 
     # Remote server (api.gudeteknoloji.com.tr — F1 /bridge/v1 contract)
     remote_enabled: bool = False
@@ -94,6 +95,7 @@ def load_config(path: Path = CONFIG_PATH) -> BridgeConfig:
         "SC500_WS_PORT": ("ws_port", int),
         "SC500_HTTP_PORT": ("http_port", int),
         "SC500_LOCAL_CTRL_PORT": ("local_ctrl_port", int),
+        "SC500_LOCAL_CTRL_ACCEPT_V2": ("local_ctrl_accept_v2", lambda s: s.lower() in ("1", "true", "yes")),
         "GUDE_REMOTE_ENABLED": ("remote_enabled", lambda s: s.lower() in ("1", "true", "yes")),
         "GUDE_REMOTE_API_BASE": ("remote_api_base", str),
         "GUDE_REMOTE_WS_URL": ("remote_ws_url", str),

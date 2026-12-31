@@ -28,5 +28,6 @@
   "local_api_key": "",
   "cors_allowed_origins": "*",
   "local_ctrl_enabled": true,
-  "local_ctrl_port": 8765
+  "local_ctrl_port": 8765,
+  "local_ctrl_accept_v2": true
 }

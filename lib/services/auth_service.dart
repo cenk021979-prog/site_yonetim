@@ -4116,7 +4116,11 @@ class AuthService extends ChangeNotifier {
       return;
     }
     final token = status.localControlToken?.trim() ?? '';
-    if (token.isEmpty) {
+    final userKey = status.localControlUserKey?.trim();
+    final userCode = status.localControlUserCode;
+    final proto = status.localControlProto;
+    final hasV3 = (userKey != null && userKey.isNotEmpty) && (userCode != null && userCode > 0);
+    if (token.isEmpty && !hasV3) {
       // Sunucu bu kullanıcıya token vermiyor (yetki kalktı / token döndürüldü):
       // önbellekteki eski token düşürülür, yerel açma denenmez (C4 fail-closed).
       if (_localDoorCache.remove(uid) != null) {
@@ -4136,6 +4140,9 @@ class AuthService extends ChangeNotifier {
         existing.token == token &&
         existing.ip == ip &&
         existing.port == port &&
+        existing.proto == proto &&
+        existing.userCode == userCode &&
+        existing.userKey == (hasV3 ? userKey : null) &&
         now.difference(existing.updatedAt) < _localCacheRewriteInterval) {
       return;
     }
@@ -4146,6 +4153,9 @@ class AuthService extends ChangeNotifier {
       ip: ip,
       port: port,
       updatedAt: now,
+      proto: proto,
+      userCode: hasV3 ? userCode : null,
+      userKey: hasV3 ? userKey : null,
     );
     await _persistLocalDoorCache();
   }
@@ -4160,7 +4170,7 @@ class AuthService extends ChangeNotifier {
       return null;
     }
     final cached = _localDoorCache[uid];
-    if (cached == null || !cached.isUsable || cached.token.trim().isEmpty) {
+    if (cached == null || !cached.isUsable || (!cached.hasToken && !cached.hasV3Credentials)) {
       return null;
     }
     if (!await _localDoorService.hasLocalWifiConnection()) {
@@ -4193,7 +4203,7 @@ class AuthService extends ChangeNotifier {
     }
 
     final cached = _localDoorCache[uid];
-    if (cached == null || !cached.isUsable || cached.token.trim().isEmpty) {
+    if (cached == null || !cached.isUsable || (!cached.hasToken && !cached.hasV3Credentials)) {
       return null;
     }
     final liveBeacon = _localDoorService.getCachedDevice(uid);
@@ -4207,6 +4217,9 @@ class AuthService extends ChangeNotifier {
       ip: targetIp,
       port: liveBeacon?.port ?? cached.port,
       updatedAt: cached.updatedAt,
+      proto: cached.proto,
+      userCode: cached.userCode,
+      userKey: cached.userKey,
     );
 
     final result = await _localDoorService.openDoor(access);
@@ -4221,6 +4234,9 @@ class AuthService extends ChangeNotifier {
       ip: result.ip ?? access.ip,
       port: access.port,
       updatedAt: cached.updatedAt,
+      proto: access.proto,
+      userCode: access.userCode,
+      userKey: access.userKey,
     );
     if (updatedAccess.ip != cached.ip) {
       _localDoorCache[uid] = updatedAccess;

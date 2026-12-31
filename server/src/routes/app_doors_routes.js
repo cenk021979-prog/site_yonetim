@@ -139,6 +139,7 @@ appDoorsRouter.get('/app/doors/:id/status', authRequired, async (req, res) => {
         siteCode: Number(door.site_code),
         doorId: Number(door.id),
         allowLocal: isDoorChannelAllowed({ door, channel: 'local', authUser: req.authUser }),
+        userCode: Number(req.authUser.user_code || req.authUser.id),
       });
       if (sc500) {
         return res.status(200).json({

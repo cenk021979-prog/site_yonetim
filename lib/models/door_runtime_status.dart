@@ -16,6 +16,9 @@ class DoorRuntimeStatus {
     this.publicIp,
     required this.localControlPort,
     required this.localControlToken,
+    this.localControlProto,
+    this.localControlUserCode,
+    this.localControlUserKey,
     required this.localControlAvailable,
     required this.lastEvent,
     required this.lastSeenAt,
@@ -35,6 +38,9 @@ class DoorRuntimeStatus {
   final String? publicIp;
   final int? localControlPort;
   final String? localControlToken;
+  final int? localControlProto;
+  final int? localControlUserCode;
+  final String? localControlUserKey;
   final bool localControlAvailable;
   final String? lastEvent;
   final DateTime? lastSeenAt;
@@ -60,6 +66,9 @@ class DoorRuntimeStatus {
         publicIp,
         localControlPort,
         localControlToken,
+        localControlProto,
+        localControlUserCode,
+        localControlUserKey,
         localControlAvailable,
         lastEvent,
         lastSeenAt,
@@ -108,6 +117,9 @@ class DoorRuntimeStatus {
       localControlPort:
           localControl['port'] as int? ?? status['local_control_port'] as int?,
       localControlToken: localControl['token'] as String?,
+      localControlProto: (localControl['proto'] as num?)?.toInt(),
+      localControlUserCode: (localControl['user_code'] as num?)?.toInt(),
+      localControlUserKey: localControl['user_key'] as String?,
       localControlAvailable:
           localControl['available'] as bool? ??
           status['local_control_available'] as bool? ??
@@ -137,6 +149,9 @@ class DoorRuntimeStatus {
       publicIp: publicIp,
       localControlPort: localControlPort,
       localControlToken: localControlToken,
+      localControlProto: localControlProto,
+      localControlUserCode: localControlUserCode,
+      localControlUserKey: localControlUserKey,
       localControlAvailable: false,
       lastEvent: lastEvent,
       lastSeenAt: lastSeenAt,

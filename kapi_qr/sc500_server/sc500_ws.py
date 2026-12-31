@@ -170,7 +170,14 @@ class SC500WebSocketManager:
 
     # ---------- Door Control ----------
 
-    async def open_door(self, sn: str, door_num: int = 1, source: str = "local_panel", reason: str = "") -> dict:
+    async def open_door(
+        self,
+        sn: str,
+        door_num: int = 1,
+        source: str = "local_panel",
+        reason: str = "",
+        user_code: Optional[int] = None,
+    ) -> dict:
         payload = {"cmd": "opendoor", "doornum": int(door_num)} if door_num else {"cmd": "opendoor"}
         res = await self.send_command(sn, payload, expect_ret="opendoor")
         self.storage.record_event(
@@ -181,6 +188,7 @@ class SC500WebSocketManager:
             source=source,
             raw_json=json.dumps(res, ensure_ascii=False),
             needs_remote_sync=(source != "remote_bridge"),
+            user_code=user_code,
         )
         return res
 
