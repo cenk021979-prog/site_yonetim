@@ -30,7 +30,7 @@ import { managementTerms } from '../src/modules/management_type_terms.js';
 const def = (code) => getModuleDefinition(code);
 
 describe('platform katalog: sozlesme tablosu', () => {
-  it('22 modul, sozlesmedeki sirayla ve alanlarla', () => {
+  it('23 modul, sozlesmedeki sirayla ve alanlarla', () => {
     assert.deepEqual(MODULE_CODES, [
       'people',
       'door_control',
@@ -54,6 +54,7 @@ describe('platform katalog: sozlesme tablosu', () => {
       'hgs_access',
       'equipment',
       'emergency',
+      'sc500_access',
     ]);
     const table = Object.fromEntries(MODULE_CATALOG.map((m) => [m.code, [m.core, m.status]]));
     assert.deepEqual(table, {
@@ -79,6 +80,7 @@ describe('platform katalog: sozlesme tablosu', () => {
       hgs_access: [false, 'coming_soon'],
       equipment: [true, 'available'], // Kural 25 (2026-10-28): Ekipman ve Bakim (068) TEMEL modul
       emergency: [true, 'available'],
+      sc500_access: [false, 'available'], // F1: SC500D Gecis Terminali (varsayilan KAPALI)
     });
     assert.equal(def('door_control').name, 'Geçiş Kontrol (SmartKeyPass)');
     assert.equal(def('people').name, 'Kişi ve Daire Kayıtları');
@@ -95,7 +97,7 @@ describe('platform katalog: sozlesme tablosu', () => {
 
   it('publicCatalog yalnizca { code, name, description, core, status } alanlarini dondurur', () => {
     const catalog = publicCatalog();
-    assert.equal(catalog.length, 22);
+    assert.equal(catalog.length, 23);
     for (const entry of catalog) {
       assert.deepEqual(Object.keys(entry), ['code', 'name', 'description', 'core', 'status']);
     }
@@ -261,7 +263,7 @@ describe('platform katalog: enabled hesabi', () => {
     const list = computeSiteModuleList([
       { module_code: 'door_control', enabled: false, updated_at: when, updated_by_name: 'Ali Veli' },
     ]);
-    assert.equal(list.length, 22);
+    assert.equal(list.length, 23);
     const door = list.find((m) => m.code === 'door_control');
     assert.deepEqual(door, {
       code: 'door_control',

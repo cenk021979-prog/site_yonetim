@@ -1,0 +1,653 @@
+// SC500D Geçiş Terminali (F1) servis katmanı.
+//  - Köprü kimlik doğrulama: Authorization: Bearer <id>.<48-hex> veya X-Bridge-Key (DB'de yalnız SHA-256).
+//  - Fiziksel kart verisi mevcut `access_cards` tablosundan TEK KAYNAK olarak senkronize edilir.
+//  - TOTP sırları ve local_control_token AES-256-GCM (SC500_SECRET_KEY || JWT_SECRET) ile şifreli saklanır.
+//  - Loglara token, TOTP sırrı, imza veya tam kart UID'i ASLA yazılmaz.
+
+import { randomBytes } from 'node:crypto';
+import { pool } from '../db.js';
+import { recordDoorAccessLog } from '../services/door_service.js';
+import { parsePositiveId } from './people_common.js';
+import { isModuleEnabled } from './module_service.js';
+import { actorFromAuthUser, recordAudit } from './audit_service.js';
+import {
+  DEFAULT_SYNC_LIMIT,
+  MAX_SYNC_LIMIT,
+  SC500_ACCESS_MODULE,
+  SC500_SCHEMA_VERSION,
+  bridgeKeyMatches,
+  bridgeNotFound,
+  conflictError,
+  decryptSc500Secret,
+  doorNotFound,
+  encryptSc500Secret,
+  formatBridgeKey,
+  generateBridgeKey,
+  invalidBridgeKey,
+  moduleDisabled,
+  parseBatchEventsBody,
+  parseBridgeKey,
+  parseCreateBridgeBody,
+  parseEnrollmentBody,
+  parseHeartbeatBody,
+  parseUpsertDeviceBody,
+  personNotFound,
+  triggerTypeForSc500Event,
+} from './sc500_access_common.js';
+
+function isoOrNull(value) {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function safeDecrypt(stored) {
+  if (!stored) return null;
+  try {
+    return decryptSc500Secret(stored);
+  } catch {
+    return null;
+  }
+}
+
+// --- Köprü Kimlik Doğrulama ---
+
+export async function authenticateBridge(rawKey, db = pool) {
+  const parsed = parseBridgeKey(rawKey);
+  if (!parsed) throw invalidBridgeKey();
+
+  const res = await db.query(
+    `SELECT id, site_code, bridge_uid, name, key_hash, is_active, last_seen_at
+       FROM sc500_bridges
+      WHERE id = $1
+      LIMIT 1`,
+    [parsed.id],
+  );
+  const row = res.rows?.[0];
+  if (!row || row.is_active !== true || !bridgeKeyMatches(parsed.secret, row.key_hash)) {
+    throw invalidBridgeKey();
+  }
+  const siteCode = Number(row.site_code);
+  if (!(await isModuleEnabled(siteCode, SC500_ACCESS_MODULE))) {
+    throw moduleDisabled();
+  }
+  return {
+    id: Number(row.id),
+    siteCode,
+    bridgeUid: row.bridge_uid,
+    name: row.name,
+  };
+}
+
+// --- Köprü Uçları (/bridge/v1/*) ---
+
+export async function claimBridge(bridge, body = {}, db = pool) {
+  const appVersion = typeof body.app_version === 'string' ? body.app_version.trim().slice(0, 40) : null;
+  await db.query(
+    `UPDATE sc500_bridges
+        SET claimed_at = COALESCE(claimed_at, NOW()),
+            last_seen_at = NOW(),
+            app_version = COALESCE($2, app_version),
+            updated_at = NOW()
+      WHERE id = $1`,
+    [bridge.id, appVersion],
+  );
+  const devicesRes = await db.query(
+    `SELECT device_sn, door_id, local_uid, is_active
+       FROM sc500_bridge_devices
+      WHERE bridge_id = $1 AND site_code = $2
+      ORDER BY id ASC`,
+    [bridge.id, bridge.siteCode],
+  );
+  return {
+    ok: true,
+    schema_version: SC500_SCHEMA_VERSION,
+    server_time: new Date().toISOString(),
+    bridge: { id: bridge.id, bridge_uid: bridge.bridgeUid, name: bridge.name, site_code: bridge.siteCode },
+    intervals: { heartbeat_seconds: 60, sync_seconds: 30, command_wait_seconds: 25 },
+    devices: (devicesRes.rows ?? []).map((d) => ({
+      device_sn: d.device_sn,
+      door_id: d.door_id === null ? null : Number(d.door_id),
+      local_uid: d.local_uid,
+      is_active: d.is_active === true,
+    })),
+  };
+}
+
+export async function heartbeatBridge(bridge, body = {}, db = pool) {
+  const { appVersion, devices, status } = parseHeartbeatBody(body);
+  await db.query(
+    `UPDATE sc500_bridges
+        SET last_seen_at = NOW(),
+            app_version = COALESCE($2, app_version),
+            last_status = $3::jsonb,
+            updated_at = NOW()
+      WHERE id = $1`,
+    [bridge.id, appVersion, JSON.stringify(status)],
+  );
+  for (const d of devices) {
+    if (d.online) {
+      await db.query(
+        `UPDATE sc500_bridge_devices
+            SET last_seen_at = NOW(),
+                local_ip = COALESCE($3, local_ip),
+                updated_at = NOW()
+          WHERE bridge_id = $1 AND device_sn = $2`,
+        [bridge.id, d.sn, d.local_ip],
+      );
+    }
+  }
+  return {
+    ok: true,
+    schema_version: SC500_SCHEMA_VERSION,
+    server_time: new Date().toISOString(),
+  };
+}
+
+export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorAccess = recordDoorAccessLog } = {}) {
+  const events = parseBatchEventsBody(body);
+  if (events.length === 0) {
+    return { ok: true, schema_version: SC500_SCHEMA_VERSION, accepted: 0, duplicates: 0 };
+  }
+
+  const devRes = await db.query(
+    `SELECT bd.device_sn, bd.door_id, sd.door_name
+       FROM sc500_bridge_devices bd
+       LEFT JOIN site_doors sd ON sd.id = bd.door_id
+      WHERE bd.bridge_id = $1 AND bd.site_code = $2`,
+    [bridge.id, bridge.siteCode],
+  );
+  const doorBySn = new Map();
+  for (const row of devRes.rows ?? []) {
+    doorBySn.set(row.device_sn, {
+      doorId: row.door_id === null ? null : Number(row.door_id),
+      doorName: row.door_name || row.device_sn,
+    });
+  }
+
+  let accepted = 0;
+  let duplicates = 0;
+  const acceptedForLog = [];
+
+  for (const evt of events) {
+    const mapped = doorBySn.get(evt.deviceSn) ?? { doorId: null, doorName: evt.deviceSn };
+    const ins = await db.query(
+      `INSERT INTO sc500_bridge_events (
+         site_code, bridge_id, event_uid, device_sn, door_id, kind,
+         event_time, pc_received_at, enrollid, user_code, access, source, detail
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+       ON CONFLICT (bridge_id, event_uid) DO NOTHING
+       RETURNING id`,
+      [
+        bridge.siteCode,
+        bridge.id,
+        evt.eventUid,
+        evt.deviceSn,
+        mapped.doorId,
+        evt.kind,
+        evt.eventTime,
+        evt.pcReceivedAt,
+        evt.enrollid,
+        evt.userCode,
+        evt.access,
+        evt.source,
+        evt.detail === null ? null : JSON.stringify(evt.detail),
+      ],
+    );
+    if (ins.rows?.[0]) {
+      accepted += 1;
+      if (evt.access === 1 && mapped.doorId !== null) {
+        acceptedForLog.push({ evt, mapped });
+      }
+    } else {
+      duplicates += 1;
+    }
+  }
+
+  for (const { evt, mapped } of acceptedForLog) {
+    let userName = evt.source === 'sc500_app_local' ? 'Uygulama (Yerel)' : 'SC500D Kullanıcısı';
+    let userCode = evt.userCode;
+    if (evt.enrollid !== null) {
+      const enr = await db.query(
+        `SELECT e.user_code, COALESCE(NULLIF(BTRIM(u.full_name), ''), NULLIF(BTRIM(sp.full_name), ''), NULLIF(BTRIM(e.display_name), '')) AS full_name
+           FROM sc500_enrollments e
+           LEFT JOIN site_people sp ON sp.id = e.person_id
+           LEFT JOIN users u ON u.user_code = COALESCE(e.user_code, sp.user_code)
+          WHERE e.site_code = $1 AND e.enrollid = $2
+          LIMIT 1`,
+        [bridge.siteCode, evt.enrollid],
+      );
+      if (enr.rows?.[0]) {
+        if (userCode === null && enr.rows[0].user_code !== null) userCode = Number(enr.rows[0].user_code);
+        if (enr.rows[0].full_name) userName = enr.rows[0].full_name;
+      }
+    } else if (userCode !== null) {
+      const usr = await db.query(`SELECT full_name FROM users WHERE user_code = $1 LIMIT 1`, [userCode]);
+      if (usr.rows?.[0]?.full_name) userName = usr.rows[0].full_name;
+    }
+
+    try {
+      await logDoorAccess({
+        siteCode: bridge.siteCode,
+        doorId: mapped.doorId,
+        doorName: mapped.doorName,
+        userCode,
+        userName,
+        triggerType: triggerTypeForSc500Event(evt.kind, evt.source),
+        openedAt: evt.eventTime ? new Date(evt.eventTime) : new Date(),
+        deviceUid: evt.deviceSn,
+      });
+    } catch (error) {
+      console.error('[sc500] door_access_logs yazma hatası:', error?.code || error?.message);
+    }
+  }
+
+  return {
+    ok: true,
+    schema_version: SC500_SCHEMA_VERSION,
+    accepted,
+    duplicates,
+  };
+}
+
+export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
+  const sinceRaw = query.since !== undefined && query.since !== '' ? Number(query.since) : 0;
+  const since = Number.isSafeInteger(sinceRaw) && sinceRaw >= 0 ? sinceRaw : 0;
+  const limitRaw = query.limit !== undefined ? Number(query.limit) : DEFAULT_SYNC_LIMIT;
+  const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0
+    ? Math.min(limitRaw, MAX_SYNC_LIMIT)
+    : DEFAULT_SYNC_LIMIT;
+
+  const enrollRes = await db.query(
+    `SELECT e.id, e.person_id, e.user_code, e.enrollid, e.kind, e.totp_secret_enc,
+            e.valid_from, e.valid_to, e.max_uses, e.is_active, e.revoked_at, e.version,
+            COALESCE(NULLIF(BTRIM(u.full_name), ''), NULLIF(BTRIM(sp.full_name), ''), NULLIF(BTRIM(e.display_name), ''), 'Uye') AS display_name
+       FROM sc500_enrollments e
+       LEFT JOIN site_people sp ON sp.id = e.person_id
+       LEFT JOIN users u ON u.user_code = COALESCE(e.user_code, sp.user_code)
+      WHERE e.site_code = $1 AND e.version > $2
+      ORDER BY e.version ASC
+      LIMIT $3`,
+    [bridge.siteCode, since, limit],
+  );
+
+  // Fiziksel kartlar mevcut access_cards tablosundan TEK KAYNAK olarak okunur.
+  const cardsRes = await db.query(
+    `SELECT c.id, c.person_id, c.card_uid, c.is_active, c.revoked_at, e.enrollid
+       FROM access_cards c
+       LEFT JOIN sc500_enrollments e ON e.site_code = c.site_code AND e.person_id = c.person_id AND e.is_active = TRUE
+      WHERE c.site_code = $1
+      ORDER BY c.id ASC`,
+    [bridge.siteCode],
+  );
+
+  const devicesRes = await db.query(
+    `SELECT device_sn, door_id, local_uid, local_control_token_enc, local_ip, is_active
+       FROM sc500_bridge_devices
+      WHERE bridge_id = $1 AND site_code = $2
+      ORDER BY id ASC`,
+    [bridge.id, bridge.siteCode],
+  );
+
+  let nextCursor = since;
+  const enrollments = (enrollRes.rows ?? []).map((r) => {
+    const ver = Number(r.version);
+    if (ver > nextCursor) nextCursor = ver;
+    return {
+      enrollid: Number(r.enrollid),
+      person_id: r.person_id === null ? null : Number(r.person_id),
+      user_code: r.user_code === null ? null : Number(r.user_code),
+      kind: r.kind,
+      name: r.display_name,
+      totp_secret: r.is_active === true ? safeDecrypt(r.totp_secret_enc) : null,
+      valid_from: isoOrNull(r.valid_from),
+      valid_to: isoOrNull(r.valid_to),
+      max_uses: r.max_uses === null ? null : Number(r.max_uses),
+      enabled: r.is_active === true,
+      deleted: r.is_active !== true,
+      version: ver,
+    };
+  });
+
+  const cards = (cardsRes.rows ?? []).map((c) => ({
+    card_id: Number(c.id),
+    person_id: Number(c.person_id),
+    enrollid: c.enrollid === null ? null : Number(c.enrollid),
+    card_uid: c.card_uid,
+    active: c.is_active === true,
+    revoked_at: isoOrNull(c.revoked_at),
+  }));
+
+  const devices = (devicesRes.rows ?? []).map((d) => ({
+    device_sn: d.device_sn,
+    door_id: d.door_id === null ? null : Number(d.door_id),
+    local_uid: d.local_uid,
+    local_control_token: d.is_active === true ? safeDecrypt(d.local_control_token_enc) : null,
+    local_ip: d.local_ip ?? null,
+    is_active: d.is_active === true,
+  }));
+
+  return {
+    ok: true,
+    schema_version: SC500_SCHEMA_VERSION,
+    server_time: new Date().toISOString(),
+    cursor: String(nextCursor),
+    has_more: (enrollRes.rows?.length ?? 0) >= limit,
+    enrollments,
+    cards,
+    devices,
+  };
+}
+
+// --- Yönetici Uçları (/manager/sites/:siteCode/sc500/*) ---
+
+export async function listBridges(siteCode, db = pool) {
+  const bridgesRes = await db.query(
+    `SELECT id, bridge_uid, name, key_last4, is_active, revoked_at, claimed_at, last_seen_at, app_version, last_status, created_at
+       FROM sc500_bridges
+      WHERE site_code = $1
+      ORDER BY is_active DESC, id DESC`,
+    [siteCode],
+  );
+  const devicesRes = await db.query(
+    `SELECT bd.id, bd.bridge_id, bd.device_sn, bd.door_id, sd.door_name, bd.local_uid, bd.local_ip,
+            bd.is_active, bd.last_seen_at, (bd.local_control_token_enc IS NOT NULL) AS has_local_token
+       FROM sc500_bridge_devices bd
+       LEFT JOIN site_doors sd ON sd.id = bd.door_id
+      WHERE bd.site_code = $1
+      ORDER BY bd.id ASC`,
+    [siteCode],
+  );
+  const byBridge = new Map();
+  for (const d of devicesRes.rows ?? []) {
+    const bid = Number(d.bridge_id);
+    if (!byBridge.has(bid)) byBridge.set(bid, []);
+    byBridge.get(bid).push({
+      id: Number(d.id),
+      device_sn: d.device_sn,
+      door_id: d.door_id === null ? null : Number(d.door_id),
+      door_name: d.door_name ?? null,
+      local_uid: d.local_uid,
+      local_ip: d.local_ip ?? null,
+      is_active: d.is_active === true,
+      has_local_token: d.has_local_token === true,
+      last_seen_at: isoOrNull(d.last_seen_at),
+    });
+  }
+  return {
+    items: (bridgesRes.rows ?? []).map((b) => ({
+      id: Number(b.id),
+      bridge_uid: b.bridge_uid,
+      name: b.name,
+      key_last4: b.key_last4,
+      is_active: b.is_active === true,
+      revoked_at: isoOrNull(b.revoked_at),
+      claimed_at: isoOrNull(b.claimed_at),
+      last_seen_at: isoOrNull(b.last_seen_at),
+      app_version: b.app_version ?? null,
+      last_status: b.last_status ?? null,
+      created_at: isoOrNull(b.created_at),
+      devices: byBridge.get(Number(b.id)) ?? [],
+    })),
+  };
+}
+
+export async function createBridge({ siteCode, actor, body }, db = pool) {
+  const { bridgeUid, name } = parseCreateBridgeBody(body);
+  const generated = generateBridgeKey();
+  const userCode = actorFromAuthUser(actor).userCode;
+  let row;
+  try {
+    const res = await db.query(
+      `INSERT INTO sc500_bridges (site_code, bridge_uid, name, key_hash, key_last4, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, bridge_uid, name, key_last4, is_active, created_at`,
+      [siteCode, bridgeUid, name, generated.hash, generated.last4, userCode],
+    );
+    row = res.rows[0];
+  } catch (error) {
+    if (error?.code === '23505') {
+      throw conflictError('BRIDGE_EXISTS', 'Bu sitede aynı bridge_uid zaten aktif.');
+    }
+    throw error;
+  }
+  const bridgeId = Number(row.id);
+  await recordAudit(db, {
+    actor,
+    action: 'sc500_bridge.created',
+    siteCode,
+    targetType: 'sc500_bridge',
+    targetId: String(bridgeId),
+    details: { bridge_uid: bridgeUid, key_last4: generated.last4 },
+  });
+  return {
+    item: {
+      id: bridgeId,
+      bridge_uid: row.bridge_uid,
+      name: row.name,
+      key_last4: row.key_last4,
+      is_active: row.is_active === true,
+      created_at: isoOrNull(row.created_at),
+      devices: [],
+    },
+    bridge_key: formatBridgeKey(bridgeId, generated.secret),
+  };
+}
+
+export async function revokeBridge({ siteCode, actor, rawId }, db = pool) {
+  const bridgeId = parsePositiveId(rawId);
+  if (bridgeId === null) throw bridgeNotFound();
+  const res = await db.query(
+    `UPDATE sc500_bridges
+        SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW()
+      WHERE id = $1 AND site_code = $2 AND is_active = TRUE
+      RETURNING id, bridge_uid`,
+    [bridgeId, siteCode],
+  );
+  if (!res.rows?.[0]) throw bridgeNotFound();
+  await recordAudit(db, {
+    actor,
+    action: 'sc500_bridge.revoked',
+    siteCode,
+    targetType: 'sc500_bridge',
+    targetId: String(bridgeId),
+    details: { bridge_uid: res.rows[0].bridge_uid },
+  });
+  return { ok: true, id: bridgeId };
+}
+
+export async function upsertBridgeDevice({ siteCode, actor, rawBridgeId, body }, db = pool) {
+  const bridgeId = parsePositiveId(rawBridgeId);
+  if (bridgeId === null) throw bridgeNotFound();
+  const input = parseUpsertDeviceBody(body);
+
+  const bRes = await db.query(
+    `SELECT id FROM sc500_bridges WHERE id = $1 AND site_code = $2 LIMIT 1`,
+    [bridgeId, siteCode],
+  );
+  if (!bRes.rows?.[0]) throw bridgeNotFound();
+
+  if (input.doorId !== null) {
+    const dRes = await db.query(
+      `SELECT id FROM site_doors WHERE id = $1 AND site_code = $2 LIMIT 1`,
+      [input.doorId, siteCode],
+    );
+    if (!dRes.rows?.[0]) throw doorNotFound();
+  }
+
+  const existing = await db.query(
+    `SELECT id, local_control_token_enc FROM sc500_bridge_devices WHERE bridge_id = $1 AND device_sn = $2 LIMIT 1`,
+    [bridgeId, input.deviceSn],
+  );
+  const existingTokenEnc = existing.rows?.[0]?.local_control_token_enc ?? null;
+  const tokenEnc = (!existingTokenEnc || input.rotateLocalToken)
+    ? encryptSc500Secret(randomBytes(24).toString('hex'))
+    : existingTokenEnc;
+
+  let row;
+  try {
+    const up = await db.query(
+      `INSERT INTO sc500_bridge_devices (site_code, bridge_id, device_sn, door_id, local_uid, local_control_token_enc, local_ip, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (bridge_id, device_sn) DO UPDATE
+          SET door_id = EXCLUDED.door_id,
+              local_uid = EXCLUDED.local_uid,
+              local_control_token_enc = EXCLUDED.local_control_token_enc,
+              local_ip = COALESCE(EXCLUDED.local_ip, sc500_bridge_devices.local_ip),
+              is_active = EXCLUDED.is_active,
+              updated_at = NOW()
+       RETURNING id, bridge_id, device_sn, door_id, local_uid, local_ip, is_active, (local_control_token_enc IS NOT NULL) AS has_local_token`,
+      [siteCode, bridgeId, input.deviceSn, input.doorId, input.localUid, tokenEnc, input.localIp, input.isActive],
+    );
+    row = up.rows[0];
+  } catch (error) {
+    if (error?.code === '23505') {
+      throw conflictError('LOCAL_UID_EXISTS', 'Bu sanal UID bu sitede başka bir cihaza atanmış.');
+    }
+    throw error;
+  }
+  await recordAudit(db, {
+    actor,
+    action: 'sc500_device.upserted',
+    siteCode,
+    targetType: 'sc500_bridge_device',
+    targetId: String(row.id),
+    details: { bridge_id: bridgeId, local_uid: row.local_uid, door_id: input.doorId, token_rotated: !existingTokenEnc || input.rotateLocalToken },
+  });
+  return {
+    item: {
+      id: Number(row.id),
+      bridge_id: Number(row.bridge_id),
+      device_sn: row.device_sn,
+      door_id: row.door_id === null ? null : Number(row.door_id),
+      local_uid: row.local_uid,
+      local_ip: row.local_ip ?? null,
+      is_active: row.is_active === true,
+      has_local_token: row.has_local_token === true,
+    },
+  };
+}
+
+export async function createOrEnsureEnrollment({ siteCode, actor, body }) {
+  const input = parseEnrollmentBody(body);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${siteCode}`]);
+
+    let userCode = null;
+    if (input.personId !== null) {
+      const pRes = await client.query(
+        `SELECT id, user_code FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1`,
+        [input.personId, siteCode],
+      );
+      if (!pRes.rows?.[0]) throw personNotFound();
+      userCode = pRes.rows[0].user_code === null ? null : Number(pRes.rows[0].user_code);
+
+      const existing = await client.query(
+        `SELECT id, enrollid, kind, totp_secret_enc, valid_from, valid_to, max_uses, is_active, version
+           FROM sc500_enrollments
+          WHERE site_code = $1 AND person_id = $2 AND is_active = TRUE
+          LIMIT 1`,
+        [siteCode, input.personId],
+      );
+      if (existing.rows?.[0]) {
+        const cur = existing.rows[0];
+        let nextEnc = cur.totp_secret_enc;
+        let bumped = false;
+        if (!nextEnc || input.rotateTotpSecret) {
+          nextEnc = encryptSc500Secret(randomBytes(20).toString('hex'));
+          const upd = await client.query(
+            `UPDATE sc500_enrollments
+                SET totp_secret_enc = $2,
+                    user_code = COALESCE($3, user_code),
+                    version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')),
+                    updated_at = NOW()
+              WHERE id = $1
+              RETURNING version`,
+            [cur.id, nextEnc, userCode],
+          );
+          cur.version = upd.rows[0].version;
+          bumped = true;
+        }
+        await client.query('COMMIT');
+        return {
+          created: false,
+          rotated: bumped,
+          item: {
+            id: Number(cur.id),
+            enrollid: Number(cur.enrollid),
+            person_id: input.personId,
+            user_code: userCode,
+            kind: cur.kind,
+            valid_from: isoOrNull(cur.valid_from),
+            valid_to: isoOrNull(cur.valid_to),
+            max_uses: cur.max_uses === null ? null : Number(cur.max_uses),
+            is_active: true,
+            version: Number(cur.version),
+          },
+        };
+      }
+    }
+
+    const nextIdRes = await client.query(
+      `SELECT COALESCE(MAX(enrollid), 0) + 1 AS next_id FROM sc500_enrollments WHERE site_code = $1`,
+      [siteCode],
+    );
+    const enrollid = Number(nextIdRes.rows[0].next_id);
+    const secretEnc = encryptSc500Secret(randomBytes(20).toString('hex'));
+
+    const ins = await client.query(
+      `INSERT INTO sc500_enrollments (
+         site_code, person_id, user_code, enrollid, kind, display_name,
+         totp_secret_enc, valid_from, valid_to, max_uses
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id, enrollid, kind, valid_from, valid_to, max_uses, is_active, version`,
+      [
+        siteCode,
+        input.personId,
+        userCode,
+        enrollid,
+        input.kind,
+        input.displayName,
+        secretEnc,
+        input.validFrom,
+        input.validTo,
+        input.maxUses,
+      ],
+    );
+    const row = ins.rows[0];
+    await recordAudit(client, {
+      actor,
+      action: 'sc500_enrollment.created',
+      siteCode,
+      targetType: 'sc500_enrollment',
+      targetId: String(row.id),
+      details: { enrollid, kind: row.kind, person_id: input.personId },
+    }, { inTransaction: true });
+    await client.query('COMMIT');
+    return {
+      created: true,
+      rotated: false,
+      item: {
+        id: Number(row.id),
+        enrollid: Number(row.enrollid),
+        person_id: input.personId,
+        user_code: userCode,
+        kind: row.kind,
+        valid_from: isoOrNull(row.valid_from),
+        valid_to: isoOrNull(row.valid_to),
+        max_uses: row.max_uses === null ? null : Number(row.max_uses),
+        is_active: true,
+        version: Number(row.version),
+      },
+    };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}

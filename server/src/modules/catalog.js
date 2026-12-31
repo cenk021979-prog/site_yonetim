@@ -214,6 +214,14 @@ export const MODULE_CATALOG = Object.freeze([
     status: MODULE_STATUS_AVAILABLE,
     defaultEnabled: true,
   }),
+  defineModule({
+    code: 'sc500_access',
+    name: 'SC500D Geçiş Terminali',
+    description: 'SC500D yerel köprü, çevrimdışı dinamik QR, kart ve NFC etiket geçiş yönetimi.',
+    core: false,
+    status: MODULE_STATUS_AVAILABLE,
+    defaultEnabled: false,
+  }),
 ]);
 
 export const MODULE_CODES = Object.freeze(MODULE_CATALOG.map((definition) => definition.code));

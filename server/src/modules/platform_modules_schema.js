@@ -37,7 +37,8 @@ VALUES
   ('door_control', TRUE, NOW()),
   ('directory', TRUE, NOW()),
   ('plate_recognition', TRUE, NOW()),
-  ('drive_storage', TRUE, NOW())
+  ('drive_storage', TRUE, NOW()),
+  ('sc500_access', FALSE, NOW())
 ON CONFLICT (module_code) DO NOTHING;
 
 -- 135: Devreye alınmamış modüllerin hiçbir sitede bulunmamasını garanti et

@@ -49,6 +49,13 @@ export const ALLOWED_TRIGGER_TYPES = new Set([
   'mqtt',
   'mqtt_pulse',
   'remote',
+  'sc500_card',
+  'sc500_qr',
+  'sc500_pin',
+  'sc500_app_local',
+  'sc500_remote',
+  'sc500_nfc_tap_local',
+  'sc500_nfc_tap_remote',
 ]);
 
 export const ALLOWED_USER_ROLES = new Set([

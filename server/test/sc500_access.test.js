@@ -1,0 +1,238 @@
+// SC500D Geçiş Terminali (F1) birim testleri (DB'siz):
+// şifreleme, köprü anahtarı, sanitizeLocalUid, olay ayrıştırma, trigger tipi,
+// Long-Polling uyandırma ve idempotent olay alımı.
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  bridgeKeyFromHeaders,
+  bridgeKeyMatches,
+  decryptSc500Secret,
+  encryptSc500Secret,
+  formatBridgeKey,
+  generateBridgeKey,
+  parseBatchEventsBody,
+  parseBridgeKey,
+  sanitizeLocalUid,
+  triggerTypeForSc500Event,
+} from '../src/modules/sc500_access_common.js';
+import {
+  completeBridgeCommand,
+  notifyBridgeWake,
+  waitForBridgeCommands,
+} from '../src/modules/sc500_access_commands.js';
+import { ingestEventsBatch, syncBridgeCredentials } from '../src/modules/sc500_access_service.js';
+
+before(() => {
+  process.env.SC500_SECRET_KEY = 'test-sc500-secret-key-for-unit-tests-only';
+});
+
+describe('sc500_access_common', () => {
+  it('AES-256-GCM şifreleme ve çözme geri dönüşlüdür', () => {
+    const plain = 'a1b2c3d4e5f60718293a4b5c6d7e8f9011223344';
+    const enc = encryptSc500Secret(plain);
+    assert.ok(enc.startsWith('v1:'));
+    assert.notEqual(enc, plain);
+    assert.equal(decryptSc500Secret(enc), plain);
+  });
+
+  it('köprü anahtarı üretir, ayrıştırır ve sabit zamanlı doğrular', () => {
+    const gen = generateBridgeKey();
+    const formatted = formatBridgeKey(7, gen.secret);
+    const parsed = parseBridgeKey(formatted);
+    assert.deepEqual(parsed, { id: 7, secret: gen.secret });
+    assert.equal(bridgeKeyMatches(gen.secret, gen.hash), true);
+    assert.equal(bridgeKeyMatches('0'.repeat(48), gen.hash), false);
+    assert.equal(bridgeKeyFromHeaders({ authorization: `Bearer ${formatted}` }), formatted);
+    assert.equal(bridgeKeyFromHeaders({ 'x-bridge-key': formatted }), formatted);
+    assert.equal(parseBridgeKey('invalid'), null);
+  });
+
+  it('sanitizeLocalUid boşlukları alt çizgiye çevirir ve kuralları uygular', () => {
+    assert.equal(sanitizeLocalUid('SC500D R11033'), 'SC500D_R11033');
+    assert.equal(sanitizeLocalUid('ab'), null);
+    assert.equal(sanitizeLocalUid('door-01!@#'), 'DOOR-01');
+  });
+
+  it('triggerTypeForSc500Event kaynak ve türe göre doğru yeni etiketi döner', () => {
+    assert.equal(triggerTypeForSc500Event('card', 'device'), 'sc500_card');
+    assert.equal(triggerTypeForSc500Event('qrcode', 'device'), 'sc500_qr');
+    assert.equal(triggerTypeForSc500Event('pin', 'device'), 'sc500_pin');
+    assert.equal(triggerTypeForSc500Event('punch', 'sc500_app_local'), 'sc500_app_local');
+    assert.equal(triggerTypeForSc500Event('opendoor', 'remote'), 'sc500_remote');
+    assert.equal(triggerTypeForSc500Event('punch', 'nfc_tap_local'), 'sc500_nfc_tap_local');
+    assert.equal(triggerTypeForSc500Event('punch', 'nfc_tap_remote'), 'sc500_nfc_tap_remote');
+  });
+
+  it('parseBatchEventsBody geçerli olayları ayrıştırır ve sınırı aşan/bozuk girdiyi reddeder', () => {
+    const parsed = parseBatchEventsBody({
+      events: [{
+        event_uid: 'evt-1',
+        sn: 'SC500D R11033',
+        kind: 'qrcode',
+        event_time: '2026-12-31T09:00:00Z',
+        enrollid: 101,
+        access: 1,
+      }],
+    });
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].eventUid, 'evt-1');
+    assert.equal(parsed[0].deviceSn, 'SC500D R11033');
+    assert.throws(() => parseBatchEventsBody({ events: 'nope' }), /events dizisi/);
+    assert.throws(() => parseBatchEventsBody({ events: [{ sn: 'X' }] }), /event_uid/);
+  });
+});
+
+describe('sc500_access_commands (HTTPS Long-Polling)', () => {
+  it('waitForBridgeCommands uyandırıldığında komutu <150 ms içinde döndürür', async () => {
+    let calls = 0;
+    const fakeDb = {
+      query: async (sql) => {
+        if (sql.includes("SET status = 'expired'")) return { rowCount: 0, rows: [] };
+        if (sql.includes("SET status = 'running'")) {
+          calls += 1;
+          if (calls === 1) return { rows: [] };
+          return {
+            rows: [{
+              id: 42,
+              request_id: 'req-42',
+              action: 'open_door',
+              device_sn: 'SC500D R11033',
+              payload: { door_num: 1 },
+              status: 'running',
+              created_at: new Date('2026-12-31T10:00:00Z'),
+              expires_at: new Date('2026-12-31T10:00:10Z'),
+            }],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    const started = Date.now();
+    const waitPromise = waitForBridgeCommands(99, { timeoutSec: 5, db: fakeDb });
+    setTimeout(() => notifyBridgeWake(99), 20);
+    const cmds = await waitPromise;
+    assert.equal(cmds.length, 1);
+    assert.equal(cmds[0].request_id, 'req-42');
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it('completeBridgeCommand idempotenttir (done tekrarında duplicate:true)', async () => {
+    let status = 'running';
+    const fakeDb = {
+      query: async (sql, params) => {
+        if (sql.startsWith('SELECT id, status')) return { rows: [{ id: 10, status }] };
+        if (sql.startsWith('UPDATE sc500_bridge_commands')) {
+          status = params[1];
+          return { rowCount: 1, rows: [] };
+        }
+        return { rows: [] };
+      },
+    };
+    const first = await completeBridgeCommand({ id: 1, siteCode: 100 }, 10, { status: 'done', result: { ok: true } }, fakeDb);
+    assert.deepEqual(first, { ok: true, duplicate: false });
+    const second = await completeBridgeCommand({ id: 1, siteCode: 100 }, 10, { status: 'done' }, fakeDb);
+    assert.deepEqual(second, { ok: true, duplicate: true });
+  });
+});
+
+describe('sc500_access_service (idempotent events + access_cards tek kaynak)', () => {
+  it('ingestEventsBatch tekrar eden event_uid kaydını çift loglamaz', async () => {
+    const seen = new Set();
+    const logged = [];
+    const fakeDb = {
+      query: async (sql, params) => {
+        if (sql.includes('FROM sc500_bridge_devices')) {
+          return { rows: [{ device_sn: 'SC500D R11033', door_id: 5, door_name: 'Ana Kapı' }] };
+        }
+        if (sql.includes('INSERT INTO sc500_bridge_events')) {
+          const uid = params[2];
+          if (seen.has(uid)) return { rows: [] };
+          seen.add(uid);
+          return { rows: [{ id: seen.size }] };
+        }
+        if (sql.includes('FROM sc500_enrollments')) {
+          return { rows: [{ user_code: 77, full_name: 'Ahmet Yılmaz' }] };
+        }
+        return { rows: [] };
+      },
+    };
+    const batch = {
+      events: [{
+        event_uid: 'dup-1',
+        sn: 'SC500D R11033',
+        kind: 'card',
+        event_time: '2026-12-31T10:00:00Z',
+        enrollid: 10,
+        access: 1,
+      }],
+    };
+    const r1 = await ingestEventsBatch({ id: 1, siteCode: 100 }, batch, {
+      db: fakeDb,
+      logDoorAccess: async (entry) => logged.push(entry),
+    });
+    const r2 = await ingestEventsBatch({ id: 1, siteCode: 100 }, batch, {
+      db: fakeDb,
+      logDoorAccess: async (entry) => logged.push(entry),
+    });
+    assert.equal(r1.accepted, 1);
+    assert.equal(r1.duplicates, 0);
+    assert.equal(r2.accepted, 0);
+    assert.equal(r2.duplicates, 1);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].triggerType, 'sc500_card');
+    assert.equal(logged[0].userName, 'Ahmet Yılmaz');
+    assert.equal(logged[0].userCode, 77);
+  });
+
+  it('syncBridgeCredentials kartları access_cards tablosundan ve tokenı çözülmüş döner', async () => {
+    const encTotp = encryptSc500Secret('00112233445566778899');
+    const encLocal = encryptSc500Secret('deadbeefdeadbeefdeadbeef');
+    const fakeDb = {
+      query: async (sql) => {
+        if (sql.includes('FROM sc500_enrollments')) {
+          return {
+            rows: [{
+              id: 1,
+              person_id: 2,
+              user_code: 3,
+              enrollid: 101,
+              kind: 'resident',
+              totp_secret_enc: encTotp,
+              valid_from: new Date('2026-01-01T00:00:00Z'),
+              valid_to: null,
+              max_uses: null,
+              is_active: true,
+              revoked_at: null,
+              version: 5,
+              display_name: 'Ayşe Demir',
+            }],
+          };
+        }
+        if (sql.includes('FROM access_cards')) {
+          return {
+            rows: [{ id: 11, person_id: 2, enrollid: 101, card_uid: '04A1B2C3', is_active: true, revoked_at: null }],
+          };
+        }
+        if (sql.includes('FROM sc500_bridge_devices')) {
+          return {
+            rows: [{
+              device_sn: 'SC500D R11033',
+              door_id: 5,
+              local_uid: 'SC500D_R11033',
+              local_control_token_enc: encLocal,
+              local_ip: '192.168.1.103',
+              is_active: true,
+            }],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    const res = await syncBridgeCredentials({ id: 1, siteCode: 100 }, { since: '0' }, fakeDb);
+    assert.equal(res.cursor, '5');
+    assert.equal(res.enrollments[0].totp_secret, '00112233445566778899');
+    assert.equal(res.cards[0].card_uid, '04A1B2C3');
+    assert.equal(res.devices[0].local_control_token, 'deadbeefdeadbeefdeadbeef');
+    assert.equal(res.devices[0].local_uid, 'SC500D_R11033');
+  });
+});

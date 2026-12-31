@@ -18,6 +18,7 @@ import { ensureCardAccessSchema } from './modules/card_access_schema.js';
 import { ensureDeviceIntegrationsSchema } from './modules/device_integrations_schema.js';
 import { ensurePlateRecognitionSchema } from './modules/plate_recognition_schema.js';
 import { ensureParkingAccessSchema } from './modules/parking_access_schema.js';
+import { ensureSc500AccessSchema } from './modules/sc500_access_schema.js';
 import { ensurePaymentNoticesSchema } from './modules/payment_notice_schema.js';
 import { ensureBrandThemeSchema } from './modules/brand_theme_schema.js';
 import { ensureContractsSchema } from './modules/contracts_schema.js';
@@ -2132,6 +2133,8 @@ export async function ensureDbSchema() {
     await ensurePlatformModulesSchema(client);
     // 130 (otopark politikasi ve atomik tahsis): idempotent.
     await ensureParkingAccessSchema(client);
+    // 139 (SC500D gecis terminali: 5 yeni tablo, mevcut tablolara ALTER/DROP yok): idempotent.
+    await ensureSc500AccessSchema(client);
 
     // 031 people_v1: mevcut sakinlerin CRM'e tek seferlik aktarimi. Savunmaci: hata sunucunun acilmasini ENGELLEMEZ
     // (kendi transaction'i geri alinir, isaret yazilmaz => sonraki acilista yeniden denenir; okuma anindaki

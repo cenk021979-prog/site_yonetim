@@ -150,6 +150,7 @@ const SITE_DENIED_FIRST = new Set([
   'cctv',
   'plate-recognition',
   'plate-events',
+  'sc500',
   'module-requests',
   'trial-access',
 ]);
