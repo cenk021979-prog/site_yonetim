@@ -6,9 +6,10 @@
 
 import { randomBytes } from 'node:crypto';
 import { pool } from '../db.js';
-import { recordDoorAccessLog } from '../services/door_service.js';
+import { listAccessibleDoorsForUser, recordDoorAccessLog } from '../services/door_service.js';
 import { parsePositiveId } from './people_common.js';
 import { isModuleEnabled } from './module_service.js';
+import { isModuleActiveOnPlatform } from './platform_modules_schema.js';
 import { actorFromAuthUser, recordAudit } from './audit_service.js';
 import {
   DEFAULT_SYNC_LIMIT,
@@ -628,26 +629,137 @@ export async function createOrEnsureEnrollment({ siteCode, actor, body }) {
       details: { enrollid, kind: row.kind, person_id: input.personId },
     }, { inTransaction: true });
     await client.query('COMMIT');
-    return {
-      created: true,
-      rotated: false,
-      item: {
-        id: Number(row.id),
-        enrollid: Number(row.enrollid),
-        person_id: input.personId,
-        user_code: userCode,
-        kind: row.kind,
-        valid_from: isoOrNull(row.valid_from),
-        valid_to: isoOrNull(row.valid_to),
-        max_uses: row.max_uses === null ? null : Number(row.max_uses),
-        is_active: true,
-        version: Number(row.version),
-      },
-    };
+  return {
+    created: true,
+    rotated: false,
+    item: {
+      id: Number(row.id),
+      enrollid: Number(row.enrollid),
+      person_id: input.personId,
+      user_code: userCode,
+      kind: row.kind,
+      valid_from: isoOrNull(row.valid_from),
+      valid_to: isoOrNull(row.valid_to),
+      max_uses: row.max_uses === null ? null : Number(row.max_uses),
+      is_active: true,
+      version: Number(row.version),
+    },
+  };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     client.release();
   }
+}
+
+// --- Sakin: Kişiye Özel SC500D TOTP QR Kimlikleri (F3) ---
+
+export async function getMySc500Credentials(
+  authUser,
+  query = {},
+  {
+    db = pool,
+    listDoors = listAccessibleDoorsForUser,
+    isPlatformActive = isModuleActiveOnPlatform,
+  } = {},
+) {
+  const userCode = actorFromAuthUser(authUser).userCode;
+  if (userCode === null) return { items: [] };
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return { items: [] };
+  }
+
+  let siteFilter = null;
+  if (query.site_code !== undefined && query.site_code !== null && query.site_code !== '') {
+    siteFilter = parsePositiveId(query.site_code);
+    if (siteFilter === null) return { items: [] };
+  }
+
+  const accessibleDoors = await listDoors(authUser);
+  const doorsBySite = new Map();
+  for (const d of accessibleDoors ?? []) {
+    const sc = Number(d.site_code);
+    const did = Number(d.id ?? d.door_id);
+    if (!Number.isSafeInteger(sc) || !Number.isSafeInteger(did)) continue;
+    if (siteFilter !== null && sc !== siteFilter) continue;
+    if (!doorsBySite.has(sc)) doorsBySite.set(sc, new Map());
+    doorsBySite.get(sc).set(did, {
+      door_id: did,
+      door_name: d.door_name || `Kapı #${did}`,
+    });
+  }
+  if (doorsBySite.size === 0) {
+    return { items: [] };
+  }
+
+  const siteCodes = [...doorsBySite.keys()];
+  const enrollRes = await db.query(
+    `SELECT e.site_code, s.name AS site_name, e.enrollid, e.kind, e.totp_secret_enc, e.valid_from, e.valid_to
+       FROM sc500_enrollments e
+       INNER JOIN sites s ON s.site_code = e.site_code
+       INNER JOIN site_modules sm ON sm.site_code = e.site_code AND sm.module_code = $2 AND sm.enabled = TRUE
+       LEFT JOIN site_people sp ON sp.id = e.person_id
+      WHERE e.is_active = TRUE
+        AND e.totp_secret_enc IS NOT NULL
+        AND e.site_code = ANY($1::BIGINT[])
+        AND (e.user_code = $3 OR sp.user_code = $3)
+        AND (e.valid_to IS NULL OR e.valid_to > NOW())
+      ORDER BY e.site_code ASC, e.id DESC`,
+    [siteCodes, SC500_ACCESS_MODULE, userCode],
+  );
+  if (!enrollRes.rows?.length) {
+    return { items: [] };
+  }
+
+  const devRes = await db.query(
+    `SELECT site_code, door_id, local_uid
+       FROM sc500_bridge_devices
+      WHERE is_active = TRUE
+        AND door_id IS NOT NULL
+        AND site_code = ANY($1::BIGINT[])
+      ORDER BY id ASC`,
+    [siteCodes],
+  );
+  const sc500DoorsBySite = new Map();
+  for (const row of devRes.rows ?? []) {
+    const sc = Number(row.site_code);
+    const did = Number(row.door_id);
+    const allowedMap = doorsBySite.get(sc);
+    if (!allowedMap || !allowedMap.has(did)) continue;
+    if (!sc500DoorsBySite.has(sc)) sc500DoorsBySite.set(sc, []);
+    const existing = sc500DoorsBySite.get(sc);
+    if (!existing.some((x) => x.door_id === did)) {
+      existing.push({
+        door_id: did,
+        door_name: allowedMap.get(did).door_name,
+        local_uid: row.local_uid,
+      });
+    }
+  }
+
+  const items = [];
+  const seenSites = new Set();
+  for (const row of enrollRes.rows) {
+    const sc = Number(row.site_code);
+    if (seenSites.has(sc)) continue;
+    const doors = sc500DoorsBySite.get(sc) ?? [];
+    if (doors.length === 0) continue;
+    const secret = safeDecrypt(row.totp_secret_enc);
+    if (!secret) continue;
+    seenSites.add(sc);
+    items.push({
+      site_code: sc,
+      site_name: row.site_name || `Site ${sc}`,
+      enrollid: Number(row.enrollid),
+      kind: row.kind,
+      secret,
+      step: 30,
+      format: 'GQ1',
+      valid_from: isoOrNull(row.valid_from),
+      valid_to: isoOrNull(row.valid_to),
+      doors,
+    });
+  }
+  return { items };
 }

@@ -758,6 +758,8 @@ class SC500WebSocketManager:
                         self.storage,
                         self.cfg.offline_qr_secret,
                         self.cfg.offline_qr_prefix,
+                        legacy_shared_qr_enabled=self.cfg.legacy_shared_qr_enabled,
+                        expected_site_code=self.storage.get_setting("remote_site_code", "") or self.cfg.site_code,
                     )
                     self.storage.record_event(
                         sn=sn,

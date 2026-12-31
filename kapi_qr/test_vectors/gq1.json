@@ -1,0 +1,30 @@
+{
+  "format": "GQ1",
+  "period_seconds": 30,
+  "vectors": [
+    {
+      "name": "resident_basic",
+      "secret": "00112233445566778899aabbccddeeff00112233",
+      "site_code": 1001,
+      "enrollid": 101,
+      "step": 59956760,
+      "expected_qr": "GQ1|1001|101|59956760|f7a390d92be6c5ee"
+    },
+    {
+      "name": "large_site_code",
+      "secret": "ffeeddccbbaa99887766554433221100ffeeddcc",
+      "site_code": 1000000001,
+      "enrollid": 42,
+      "step": 60000000,
+      "expected_qr": "GQ1|1000000001|42|60000000|1a1703a3284582b7"
+    },
+    {
+      "name": "guest_short",
+      "secret": "deadbeef0102030405060708090a0b0c0d0e0f10",
+      "site_code": 7,
+      "enrollid": 9999,
+      "step": 1,
+      "expected_qr": "GQ1|7|9999|1|1a6cc36f1762bf78"
+    }
+  ]
+}

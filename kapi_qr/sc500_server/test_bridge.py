@@ -25,6 +25,7 @@ async def run_all_tests():
             http_host="127.0.0.1",
             http_port=18080,
             remote_enabled=False,
+            legacy_shared_qr_enabled=True,
             offline_qr_secret="TEST-SECRET-KEY",
             offline_qr_prefix="GUDE",
             reconcile_on_connect=False,

@@ -216,6 +216,9 @@ function decideApp(method, segs, demoSite) {
   if (segs[1] === 'invitations' && !isRead(method)) {
     return DENY_ACTION;
   }
+  if (segs[1] === 'sc500') {
+    return DENY_ACTION;
+  }
   return ALLOW;
 }
 

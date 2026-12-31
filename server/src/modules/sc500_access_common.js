@@ -1,7 +1,7 @@
 // SC500D Geçiş Terminali (F1) ortak sabitler, şifreleme, anahtar doğrulama ve giriş ayrıştırıcılar.
 // Saf modül: DB/ağ bağımlılığı yoktur; birim testlerinde doğrudan sınanır.
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { PlatformError } from './errors.js';
 
 export const SC500_ACCESS_MODULE = 'sc500_access';
@@ -313,4 +313,26 @@ export function parseCommandResultBody(body = {}) {
     ? body.result
     : null;
   return { status, result };
+}
+
+// --- Kişiye Özel GQ1 TOTP QR (F3) ---
+
+export function generateGq1Qr({ secret, siteCode, enrollid, step = null, period = 30, nowMs = Date.now() }) {
+  const key = String(secret ?? '');
+  if (!key) {
+    throw new Error('GQ1 QR üretimi için secret zorunludur.');
+  }
+  const p = Math.max(1, Math.floor(Number(period) || 30));
+  const unixSec = Math.floor(Number(nowMs) / 1000);
+  const resolvedStep = step === null || step === undefined ? Math.floor(unixSec / p) : Math.floor(Number(step));
+  const payload = `GQ1|${Number(siteCode)}|${Number(enrollid)}|${resolvedStep}`;
+  const sig = createHmac('sha256', Buffer.from(key, 'utf8')).update(payload, 'utf8').digest('hex').slice(0, 16).toLowerCase();
+  return {
+    qr: `${payload}|${sig}`,
+    site_code: Number(siteCode),
+    enrollid: Number(enrollid),
+    step: resolvedStep,
+    period: p,
+    remaining_sec: p - (unixSec % p),
+  };
 }

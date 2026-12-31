@@ -160,6 +160,9 @@ class RemoteCloudBridge:
                     {"app_version": self.cfg.app_version},
                     10,
                 )
+                sc = (claim.get("bridge") or {}).get("site_code")
+                if sc is not None and str(sc).strip():
+                    self.storage.set_setting("remote_site_code", str(sc).strip())
                 result["claim"] = {"ok": bool(claim.get("ok")), "ms": int((time.time() - t1) * 1000)}
             except Exception as exc:
                 result["claim"] = {"ok": False, "error": str(exc), "ms": int((time.time() - t1) * 1000)}

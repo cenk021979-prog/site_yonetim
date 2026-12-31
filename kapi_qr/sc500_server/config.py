@@ -36,12 +36,14 @@ class BridgeConfig:
     remote_users_endpoint: str = "/bridge/v1/credentials/sync"  # Legacy alias
     remote_qrcodes_endpoint: str = "/bridge/v1/credentials/sync"  # Legacy alias
     site_id: str = "SITE-01"
+    site_code: str = ""
     bridge_id: str = "GUVENLIK-PC-01"
     api_token: str = ""
     card_uid_format: str = "decimal_le"
-    app_version: str = "2.0.0-f2"
+    app_version: str = "2.1.0-f3"
 
-    # Offline signed QR verification secret (legacy shared secret; replaced by per-user TOTP in F3)
+    # Offline signed QR verification secret (legacy shared secret; disabled by default in F3)
+    legacy_shared_qr_enabled: bool = False
     offline_qr_secret: str = "CHANGE-ME-SHARED-HMAC-SECRET"
     offline_qr_prefix: str = "GUDE"
 

@@ -405,7 +405,7 @@ describe('rota tablosu taraması: gerçek server.js uygulaması', () => {
     app: [
       'access-cards', 'announcements', 'apartments', 'concierge-requests', 'decisions', 'directory', 'documents', 'doors', 'emergency', 'feedback', 'guest-passes', 'invitations',
       'management-types', 'manager-contact', 'modules', 'my-doors', 'my-finance', 'my-modules', 'my-records', 'neighbor-board', 'notification-preferences', 'notifications',
-      'plate-permits', 'push', 'reservation-areas', 'reservations', 'surveys', 'visitor-entries', 'web-push', 'work-categories', 'work-items',
+      'plate-permits', 'push', 'reservation-areas', 'reservations', 'sc500', 'surveys', 'visitor-entries', 'web-push', 'work-categories', 'work-items',
     ],
     membership: ['apartments', 'claim-device', 'claim-existing-account', 'doors', 'join-info', 'join-request', 'my-apartments', 'my-devices', 'my-join-requests', 'setup-site', 'site-applications', 'sites'],
     me: ['account-deletion', 'consents', 'data-export'],

@@ -98,6 +98,13 @@ class BridgeStorage:
                     used_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS used_totp_steps (
+                    enrollid INTEGER NOT NULL,
+                    step INTEGER NOT NULL,
+                    used_at INTEGER NOT NULL,
+                    PRIMARY KEY (enrollid, step)
+                );
+
                 CREATE TABLE IF NOT EXISTS access_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_uid TEXT NOT NULL UNIQUE,
@@ -560,6 +567,33 @@ class BridgeStorage:
                 self.conn.commit()
                 return True
             except sqlite3.IntegrityError:
+                return False
+
+    def consume_totp_step(
+        self,
+        enrollid: int,
+        step: int,
+        now_ts: Optional[int] = None,
+        retention_sec: int = 300,
+    ) -> bool:
+        """Marks (enrollid, step) as consumed for single-use GQ1 replay protection.
+
+        Prunes entries older than retention_sec (default 5 min).
+        Returns True if first use, False if already used.
+        """
+        ts = int(now_ts if now_ts is not None else datetime.now().timestamp())
+        cutoff = ts - int(retention_sec)
+        with self.lock:
+            self.conn.execute("DELETE FROM used_totp_steps WHERE used_at < ?", (cutoff,))
+            try:
+                self.conn.execute(
+                    "INSERT INTO used_totp_steps(enrollid, step, used_at) VALUES(?, ?, ?)",
+                    (int(enrollid), int(step), ts),
+                )
+                self.conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                self.conn.commit()
                 return False
 
     # ---------- Access Events (Idempotent Local Queue -> Remote Sync) ----------

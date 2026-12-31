@@ -3,6 +3,9 @@
 // Long-Polling uyandırma ve idempotent olay alımı.
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   bridgeKeyFromHeaders,
   bridgeKeyMatches,
@@ -10,6 +13,7 @@ import {
   encryptSc500Secret,
   formatBridgeKey,
   generateBridgeKey,
+  generateGq1Qr,
   parseBatchEventsBody,
   parseBridgeKey,
   sanitizeLocalUid,
@@ -20,7 +24,9 @@ import {
   notifyBridgeWake,
   waitForBridgeCommands,
 } from '../src/modules/sc500_access_commands.js';
-import { ingestEventsBatch, syncBridgeCredentials } from '../src/modules/sc500_access_service.js';
+import { getMySc500Credentials, ingestEventsBatch, syncBridgeCredentials } from '../src/modules/sc500_access_service.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 before(() => {
   process.env.SC500_SECRET_KEY = 'test-sc500-secret-key-for-unit-tests-only';
@@ -234,5 +240,80 @@ describe('sc500_access_service (idempotent events + access_cards tek kaynak)', (
     assert.equal(res.cards[0].card_uid, '04A1B2C3');
     assert.equal(res.devices[0].local_control_token, 'deadbeefdeadbeefdeadbeef');
     assert.equal(res.devices[0].local_uid, 'SC500D_R11033');
+  });
+});
+
+describe('F3: GQ1 TOTP QR cross-language vectors & credentials API', () => {
+  it('generateGq1Qr matches kapi_qr/test_vectors/gq1.json bit-for-bit', () => {
+    const raw = readFileSync(path.join(here, '..', '..', 'kapi_qr', 'test_vectors', 'gq1.json'), 'utf8');
+    const data = JSON.parse(raw);
+    assert.equal(data.format, 'GQ1');
+    for (const v of data.vectors) {
+      const out = generateGq1Qr({
+        secret: v.secret,
+        siteCode: v.site_code,
+        enrollid: v.enrollid,
+        step: v.step,
+        period: data.period_seconds,
+      });
+      assert.equal(out.qr, v.expected_qr, v.name);
+    }
+  });
+
+  it('getMySc500Credentials returns empty when platform module disabled', async () => {
+    const res = await getMySc500Credentials(
+      { user_code: 77, role: 'apartment_owner' },
+      {},
+      {
+        isPlatformActive: async () => false,
+        listDoors: async () => { throw new Error('must not query doors'); },
+      },
+    );
+    assert.deepEqual(res, { items: [] });
+  });
+
+  it('getMySc500Credentials intersects accessible doors and decrypts secret', async () => {
+    const secret = '00112233445566778899aabbccddeeff00112233';
+    const enc = encryptSc500Secret(secret);
+    const fakeDb = {
+      query: async (sql) => {
+        if (sql.includes('FROM sc500_enrollments')) {
+          return {
+            rows: [{
+              site_code: 1001,
+              site_name: 'Gül Sitesi',
+              enrollid: 101,
+              kind: 'resident',
+              totp_secret_enc: enc,
+              valid_from: new Date('2026-01-01T00:00:00Z'),
+              valid_to: null,
+            }],
+          };
+        }
+        if (sql.includes('FROM sc500_bridge_devices')) {
+          return {
+            rows: [
+              { site_code: 1001, door_id: 5, local_uid: 'SC500D_R11033' },
+              { site_code: 1001, door_id: 99, local_uid: 'SC500D_FORBIDDEN' },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    const res = await getMySc500Credentials(
+      { user_code: 77, role: 'apartment_owner' },
+      {},
+      {
+        db: fakeDb,
+        isPlatformActive: async () => true,
+        listDoors: async () => [{ site_code: 1001, id: 5, door_name: 'Ana Kapı' }],
+      },
+    );
+    assert.equal(res.items.length, 1);
+    assert.equal(res.items[0].secret, secret);
+    assert.equal(res.items[0].format, 'GQ1');
+    assert.equal(res.items[0].enrollid, 101);
+    assert.deepEqual(res.items[0].doors, [{ door_id: 5, door_name: 'Ana Kapı', local_uid: 'SC500D_R11033' }]);
   });
 });

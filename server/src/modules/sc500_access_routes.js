@@ -34,6 +34,7 @@ import {
   claimBridge,
   createBridge,
   createOrEnsureEnrollment,
+  getMySc500Credentials,
   heartbeatBridge,
   ingestEventsBatch,
   listBridges,
@@ -217,4 +218,20 @@ sc500AccessRouter.post(
     const result = await createOrEnsureEnrollment({ siteCode: access.siteCode, actor: req.authUser, body: bodyOf(req) });
     return { status: result.created ? 201 : 200, body: result };
   }),
+);
+
+// Sakin: kişiye özel SC500D TOTP QR anahtarları (yalnız yetkili SC500D kapıları; Cache-Control: no-store)
+sc500AccessRouter.get(
+  '/app/sc500/credentials',
+  authRequired,
+  managerReadLimiter,
+  async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const body = await getMySc500Credentials(req.authUser, req.query);
+      return res.json(body);
+    } catch (error) {
+      return respondError(res, 'sc500_my_credentials', error, 'SC500D QR anahtarları alınamadı.');
+    }
+  },
 );
