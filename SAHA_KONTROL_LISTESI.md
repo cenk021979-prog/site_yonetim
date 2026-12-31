@@ -1,6 +1,17 @@
 # 📋 SAHA KONTROL LİSTESİ (FIELD VERIFICATION CHECKLIST)
 
 
+## 202. SC500D Geçiş Terminali Entegrasyonu (F1–F7, 2026-12-31)
+
+- [ ] **202.1. Modül İzolasyonu ve Sıfır Etki (F1):** Platformda `sc500_access` kapalıyken SmartKeyPass (ESP32-C3 / WROOM), GM60 QR ve mevcut mobil uygulama davranışları değişmemelidir. Süper kullanıcı modülü yalnızca belirlenen test sitesinde açabilmelidir.
+- [ ] **202.2. Kart Formatı, Kesinti Kuyruğu, DPAPI ve Salt-Okunur Panel (F2):** 2–3 gerçek fiziksel kart hem mobil NFC okuyucuda hem SC500D'de okutulup `card_uid_format` (HEX ↔ SC500D `card_no`) doğrulanmalıdır. Modem WAN kablosu çıkarılıp 30+ kart/PIN olayı üretildiğinde, internet geri geldikten sonra tüm olaylar sunucuda tekrarsız ve kayıpsız görünmelidir. `config.json` içindeki `api_token` DPAPI ile şifrelenmiş olmalı ve `remote_enabled=true` iken yerel panel kullanıcı düzenlemeye `403 REMOTE_MANAGED` dönmelidir.
+- [ ] **202.3. Kişiye Özel `GQ1` 30 sn TOTP QR (F3):** *(Röle testi kullanıcı başında yapılmalıdır.)* İnternet kesikken mobil uygulamadan alınan `GQ1|...` QR SC500D'ye okutulduğunda kapı açılmalıdır. Aynı QR ikinci kez okutulduğunda ve 60 sn önceki QR okutulduğunda reddedilmelidir. İptal edilen kullanıcının QR'ı internet geldikten sonraki ilk senkronda reddedilmelidir.
+- [ ] **202.4. `LOCALCTRL_V2` Geriye Uyumlu Yerel Açma (F4):** Eski (v2) mobil uygulama sürümü, internet kesikken site Wi-Fi ağı üzerinden UDP `8765` ile köprüye ulaşıp SC500D kapısını açabilmelidir.
+- [ ] **202.5. `LOCALCTRL_V3` Kullanıcı Kimlikli Yerel Açma ve İptal (F4b):** Güncel mobil uygulama ile internet kesikken site Wi-Fi üzerinden yapılan açmada kapı açılmalı ve internet gelince kapı geçmişinde `sc500_app_local` olarak kişi adıyla görünmelidir. `revoked_users` listesine alınan kullanıcının isteği `user_revoked` ile reddedilmeli, diğer sakinler etkilenmemelidir.
+- [ ] **202.6. Pasif NFC Etiketi (`NTAG213/215`) ile Kapı Açma (F4c):** Metal yüzeyde Anti-Metal `NTAG213/215` etiket SC500D bobininden en az 5–8 cm uzağa monte edilip yönetici aracıyla yazılmalı, doğrulanmalı ve kalıcı salt-okunur kilitlenmelidir. Android ve iPhone XS+ dokunuşunda Mod 1 (`sc500_nfc_tap_remote`), Mod 2 (`sc500_nfc_tap_local`) ve tam çevrimdışı modda otomatik `Sc500QrView` TOTP QR ekranı açılmalı; yetkisiz kullanıcı veya kopya etiketle kapı açılmamalıdır.
+- [ ] **202.7. Uzaktan Açma Yönlendirmesi ve Çift Pulse Engeli (F5):** Kapıda SmartKeyPass çevrimiçiyken yalnız MQTT tetiklenmeli (SC500D'ye komut gitmez). SmartKeyPass çevrimdışıysa veya yalnız SC500D varsa Long-Polling komutu gönderilmeli; köprü çevrimdışıyken sunucu `503 BRIDGE_OFFLINE` dönmelidir.
+- [ ] **202.8. Saha Dayanıklılığı, İzin Listesi ve Log Maskeleme (F6):** `allowed_devices` dışındaki SC500D bağlantısı `4003` ile reddedilip `security_rejected` olarak kaydedilmelidir. `local_api_key` boşken yerel panel yalnız `127.0.0.1`'de dinlemelidir. NSSM servisi çöktüğünde 5 sn sonra yeniden başlamalı; 24 saatlik izlemede bellek/WAL boyutu stabil olmalı ve loglarda token, TOTP sırrı, imza, PIN veya tam kart UID görünmemelidir.
+
 ## 201. Temel Modül Değişmezliği Regresyon Kontrolü (2026-11-22)
 
 - [ ] **201.1. Temel Modüller Kapatılamaz:** Site yöneticisi modül ekranında temel modüller için anahtar görmemeli; süper kullanıcı API üzerinden kapatma denediğinde `MODULE_NOT_TOGGLEABLE` almalı.

@@ -2,6 +2,27 @@
 
 Bu dosya kullanıcı talebiyle değişikliklerin tek izleme kaydıdır: ne, nerede, neden, nasıl doğrulandı ve hangi sınırlar kaldı. Yeni işler için kaynak kopyası, geri dönüş klasörü veya yeni yedek üretilmez. Önceki işlerden kalan arşivler bu kararla otomatik silinmez. Canlıya dağıtılmış olma durumu ayrıca yazılır; yerel test başarısı dağıtım başarısı sayılmaz.
 
+## 2026-12-31 — SC500D geçiş terminali entegrasyonu (F0–F7)
+
+SC500D (`ai518_f40v_v2.20`) terminali, sahada çalışan SmartKeyPass (ESP32-C3 / WROOM), GM60 QR, mobil uygulama ve VPS servislerine (`ev-api`, `teklifpro`, `ibkr-vnc`) dokunulmadan, `sc500_access` platform bayrağı arkasında (varsayılan **KAPALI**) offline-first mimariyle entegre edildi.
+
+| Faz | Commit | Kapsam | Durum |
+| --- | --- | --- | --- |
+| F0 | — | Yerel köprü DB/config yedeği ve taban test çizgisi | Tamamlandı |
+| F1 | `05a0f582` | Sunucu `sc500_access` modülü, migration `139_sc500_access.sql`, `ensureSc500AccessSchema`, `/bridge/v1/*` HTTPS Long-Polling, `/manager/sites/:siteCode/sc500/*` | Canlıda (`PROVA_OK`, `ACTIVATE_OK`) |
+| F2 | `3ab67d71` | Köprü uzak senkron (`remote_bridge.py`), DPAPI token koruması (`dpapi_store.py`), `card_format.py`, `403 REMOTE_MANAGED` salt-okunur panel | Yerel köprüde |
+| F3 | `81c99c5d` | Kişiye özel `GQ1` 30 sn TOTP QR (Node/Python/Dart bit düzeyinde eşleşme), `GET /app/sc500/credentials`, `sc500_qr_service.dart`, `sc500_qr_view.dart` | Canlıda (`ACTIVATE_OK`) |
+| F4 | `6d2b3579` | Köprü `LOCALCTRL_V2` (UDP `8765`, KAT öz-testi), `GET /app/doors/:id/status` SC500D yedeği, `rotateSc500TokensForSite` kancası, UDP `8765` firewall | Canlıda (`ACTIVATE_OK`) |
+| F4b | `e6504dce` | `LOCALCTRL_V3` (`LCv3-user|` türetilmiş anahtar, `open3|` imza, `revoked_users`, `user_revoked`, `LOCALCTRL_V3.md`, `localctrl_v3.json`), Flutter ekleme | Canlıda (`ACTIVATE_OK`) |
+| F4c | `ce3f95a1` | Pasif `NTAG213/215` NFC kapı etiketi (`/.well-known/*`, `/nfc/door`, `nfc_door_tag_service.dart`, `NfcReaderBridge.kt` yaz/doğrula/kilitle, `nfc_door_tag_writer_view.dart`, `AndroidManifest.xml`) | Canlıda (`ACTIVATE_OK`) |
+| F5 | `197f5ab0` | Uzaktan açma yönlendirmesi (K6: SmartKeyPass online → MQTT, değilse SC500D Long-Polling, çift pulse yok, `503 BRIDGE_OFFLINE`) | Canlıda (`TS=20261231_083158`, `ACTIVATE_OK`) |
+| F6 | `3f1cfab2` | `log_redact.py`, `allowed_devices` SN+IP izin listesi, `local_api_key` boşken `127.0.0.1` kilidi, CORS allowlist, `install_service_nssm.ps1`, `SAHA_KURULUM.md` | Yerel köprüde |
+| F7 | bu kayıt | `SAHA_KONTROL_LISTESI.md` (202), `docs/PLATFORM_SC500D_ERISIM.md`, `SC500D_ENTEGRASYON_KURALLARI.md`, `AGENTS.md` Kural 40 | Tamamlandı |
+
+- **Doğrulamalar:** Node `eslint src` (`0` hata, 30 eski uyarı), hedefli Node paketleri **52/52 PASS**; Python köprü testleri **28/28 PASS** (`test_bridge` 8, `test_f2` 6, `test_f3` 2, `test_f4` 5, `test_f4b` 4, `test_f6` 3); Flutter hedefli testler (`local_door_access`, `local_door_service_v2`, `local_door_service_v3`, `local_door_service_security`, `sc500_qr_service`, `nfc_card_reader`, `nfc_door_tag_service`, `deep_link_service`) **tümü PASS**; korunan yollar (`cihaz_kontrol/`, `MainActivity.kt`, `ios/`, `mqtt_bridge.js`, `door_service.js`, `door_access_policy.js`, `qr_access_service.js`, `firmware_routes.js`) **sıfır değişiklik**.
+- **Canlı VPS:** `kapi-api` online (`database: connected`, MQTT bağlı), `ev-api` online (`restarts=0`, dokunulmadı), `platform_modules` `sc500_access|f`.
+- **Açık sınırlar / saha öncesi:** Test sitesi seçimi, 2–3 gerçek kartla `card_uid_format` doğrulaması, mağaza yayını öncesi `.env` içine `ANDROID_APP_LINK_SHA256` ve `IOS_APP_LINK_APP_ID` eklenmesi, kullanıcı başında röle testleri ve 24 saatlik saha dayanıklılık gözlemi.
+
 ## 2026-11-08 — geri bildirim, kurulum ve site içi alarm/araç geçişi
 
 Kullanıcı işi ajanlara ayırmayı istedi. Geri bildirim ve Excel, yangın alıcıları ve araç/otopark erişimi ayrı görevlerde işlendi; entegrasyon, bağımsız inceleme ve dağıtım ana ajan tarafından denetleniyor. Kullanıcı listesindeki numaralar aşağıda korunmuştur.

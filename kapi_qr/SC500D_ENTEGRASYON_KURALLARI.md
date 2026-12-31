@@ -227,3 +227,16 @@ Yerel köprü (`kapi_qr/sc500_server`) Flutter (Android, iOS, Web, Windows Deskt
 * **İnternetsiz 30 Saniyelik Dinamik QR (TOTP-HMAC):** `GUDE30|<enrollid>|<floor(unix_sec/30)>|<HMAC_SHA256_12>` formatı hem Python (`qr_auth.py`) hem saf Dart (`flutter_sdk/gude_offline_qr.dart`) tarafında bit-bit eşleşir.
 * **Opsiyonel Yerel API Koruması:** `config.json` içinde `local_api_key` tanımlanırsa `/api/*` istekleri `Authorization: Bearer <KEY>`, `X-Api-Key: <KEY>` veya `?api_key=<KEY>` ile doğrulanır.
 * **Hazır Dart SDK:** `kapi_qr/sc500_server/flutter_sdk/` (`models.dart`, `gude_sc500_client.dart`, `gude_offline_qr.dart`, `FLUTTER_ENTEGRASYON.md`).
+
+---
+
+## 8. Uygulanan Protokoller ve Saha Güvenliği Özeti (F1–F6)
+
+Bu bölümdeki tüm protokoller ve güvenlik önlemleri repoda uygulanmış ve çapraz dil testleriyle doğrulanmıştır:
+
+- **Uzak Köprü Sözleşmesi (F1/F2):** WSS yerine Nginx değişikliği gerektirmeyen **HTTPS Long-Polling** (`GET /bridge/v1/commands/wait?timeout=25`) kullanılır. Fiziksel kart verisi sunucudaki `access_cards` tablosundan tek kaynak olarak senkronize edilir. Windows üzerinde `api_token` otomatik **DPAPI** ile şifrelenir (`dpapi_store.py`). `remote_enabled=true` iken yerel panel kullanıcı düzenlemesi salt-okunurdur (`403 REMOTE_MANAGED`).
+- **Kişiye Özel Dinamik QR — `GQ1` (F3):** `GQ1|<site_code>|<enrollid>|<step>|<hmac16>` biçimi (30 sn dilim, ±1 dilim tolerans, `(enrollid, step)` tek kullanımlık replay koruması). Ortak test vektörü: `kapi_qr/test_vectors/gq1.json`. Site geneli eski anahtar varsayılan kapalıdır (`legacy_shared_qr_enabled=false`).
+- **Yerel Uygulama Açma — `LOCALCTRL_V2` & `LOCALCTRL_V3` (F4/F4b):** Köprü UDP `8765` üzerinde hem v2 (eski uygulamalar) hem v3 (`LCv3-user|` türetilmiş `user_key`, `open3|` imzası, `revoked_users` iptal listesi, `user_revoked` hatası) destekler. Şartname: `kapi_qr/LOCALCTRL_V3.md`, ortak test vektörü: `kapi_qr/test_vectors/localctrl_v3.json`. Geçiş tamamlandığında `local_ctrl_accept_v2: false` yapılabilir.
+- **Pasif NFC Etiketi (F4c):** `NTAG213/215` üzerinde sıfır sırlı `https://api.gudeteknoloji.com.tr/nfc/door?s=&d=&u=` (+ Android AAR, `makeReadOnly`). Düşüş sırası: `LOCALCTRL v2/v3` → `HTTPS` → çevrimdışı `Sc500QrView` TOTP QR. Kaynak etiketleri: `sc500_nfc_tap_local` / `sc500_nfc_tap_remote`.
+- **Uzaktan Açma Yönlendirmesi (F5):** Kapıda SmartKeyPass çevrimiçiyse yalnız MQTT (çift pulse yok); değilse ve SC500D varsa Long-Polling (`503 BRIDGE_OFFLINE`).
+- **Saha Dayanıklılığı ve Güvenlik (F6):** `allowed_devices` SN+IP izin listesi (`4003` + `security_rejected`), `local_api_key` boşken panelin yalnız `127.0.0.1`'de dinlemesi, CORS allowlist, konsol/log maskeleme (`log_redact.py`), NSSM 5 sn otomatik yeniden başlatmalı Windows servisi (`install_service_nssm.ps1`) ve kurulum kılavuzu (`kapi_qr/SAHA_KURULUM.md`).

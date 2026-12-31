@@ -359,6 +359,19 @@ Bu kurallar projede geliştirme yapılırken MUTLAKA ve İSTİSNASIZ olarak uygu
       - Sakinin e-posta adresi varsa bunu kullanıcı adı olarak atama kuralını bozma.
       - `ensureUniqueLoginName` ve `generateUniqueApartmentLoginName` içindeki e-posta ve ad-soyad hiyerarşisini kaldırma.
 
+40. **SC500D Geçiş Terminali Entegrasyonu, Çevrimdışı Protokoller ve Koruma İlkeleri (Kural 40):**
+    - **Neden Yapıldı:**
+      - SC500D geçiş terminali (QR / kart / PIN / röle), sahadaki SmartKeyPass (ESP32-C3 / WROOM), GM60 QR, mobil uygulama ve VPS servislerine sıfır etkiyle `sc500_access` platform bayrağı arkasında (varsayılan KAPALI) offline-first mimariyle entegre edildi (`docs/PLATFORM_SC500D_ERISIM.md`, `kapi_qr/LOCALCTRL_V3.md`, `kapi_qr/SAHA_KURULUM.md`).
+      - Uzak bağlantı HTTPS Long-Polling (`/bridge/v1/*`), dinamik QR kişiye özel `GQ1` (30 sn, tek kullanımlık), yerel Wi-Fi açma `LOCALCTRL_V2` + `LOCALCTRL_V3` (UDP `8765`, geriye uyumlu), telefon NFC geçişi ise HCE olmadan pasif `NTAG213/215` etiketi (`LOCALCTRL → HTTPS → TOTP QR`) olarak tasarlandı.
+    - **Gelecek Ajanlar İçin Kesin Yasaklar ve Koruma İlkeleri:**
+      - `sc500_access` modülünü kullanıcı onayı olmadan tüm sitelerde varsayılan açık hale getirme.
+      - Mevcut GM60 / SmartKeyPass akışlarını (`qr_access_service.js`, `door_service.js`, `door_access_policy.js`, `mqtt_bridge.js`, `firmware_routes.js`, `cihaz_kontrol/`, `MainActivity.kt`) SC500D uğruna değiştirme veya kaldırma.
+      - Telefon NFC geçişi için HCE / sabit UID taklidi uygulamaya çalışma; pasif `NTAG213/215` sıfır sırlı NDEF URI modelini koru.
+      - `LOCALCTRL_V2` imza/paket biçimini ve mevcut `NfcReaderBackend` arayüzünü kırma; `localctrl_v3.json` ve `gq1.json` çapraz dil test vektörlerini bozma.
+      - Canlı SC500D cihazına otomatik testlerde `opendoor`, `cleanuser`, `cleanlog`, `cleanadmin` veya `initsys` gönderme; `kapi_qr/sc500_server/sc500_bridge.db*`, `config.json` ve `photos/` dosyalarını ezme veya git'e commit etme.
+      - Köprü ve sunucu loglarına token, `user_key`, `totp_secret`, HMAC imzası, `ch`, PIN veya tam kart UID yazma (`log_redact.py`).
+      - SmartKeyPass ve SC500D'nin aynı anda bulunduğu kapıda tek uzaktan açma isteği için ikisine birden komut gönderme (çift pulse yasağı; K6).
+
 
 
 
