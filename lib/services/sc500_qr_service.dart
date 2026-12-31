@@ -230,6 +230,7 @@ class Sc500QrService {
     required Uri baseUri,
     required String accessToken,
     http.Client? client,
+    bool Function()? isStillCurrent,
   }) async {
     final owned = client == null ? http.Client() : null;
     final httpClient = client ?? owned!;
@@ -244,6 +245,10 @@ class Sc500QrService {
             },
           )
           .timeout(const Duration(seconds: 10));
+
+      if (isStillCurrent != null && !isStillCurrent()) {
+        return const <Sc500QrCredential>[];
+      }
 
       if (response.statusCode == 200) {
         final decoded = jsonDecode(utf8.decode(response.bodyBytes));
@@ -273,6 +278,9 @@ class Sc500QrService {
       }
       return await loadCachedCredentials();
     } catch (_) {
+      if (isStillCurrent != null && !isStillCurrent()) {
+        return const <Sc500QrCredential>[];
+      }
       // Çevrimdışı: güvenli depodaki son geçerli anahtarlarla devam et.
       return await loadCachedCredentials();
     } finally {

@@ -96,6 +96,7 @@
     </header>
 
     <main class="content">
+      <div id="securityWarningsBanner" style="display:none;margin-bottom:14px;padding:12px 14px;border-radius:10px;border:1px solid rgba(245,158,11,.5);background:rgba(245,158,11,.12);color:#fbbf24;font-size:13px;line-height:1.5;"></div>
       <!-- VIEW 1: OVERVIEW -->
       <section id="view-overview" class="view active">
         <div class="kpi-grid">
@@ -777,12 +778,16 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <input class="input mono" id="logUidFilter" type="number" placeholder="Kullanıcı ID" style="width:110px;">
               <input class="input" id="logSearch" placeholder="Kişi, QR veya detay ara..." style="width:200px;">
-              <select class="input" id="logKindFilter" style="width:160px;">
+              <select class="input" id="logKindFilter" style="width:170px;">
                 <option value="">Tüm Olay Türleri</option>
-                <option value="punch">Kart / Yüz / Buton</option>
+                <option value="card">Kart Geçişi</option>
+                <option value="pin">PIN Geçişi</option>
+                <option value="face">Yüz Geçişi</option>
                 <option value="qrcode">QR Kod</option>
-                <option value="remote_open">Uzaktan Kapı Açma</option>
+                <option value="opendoor">Uzaktan Kapı Açma</option>
+                <option value="door_event">Kapı Olayı (Yerel)</option>
                 <option value="user_sync">Kullanıcı Sync</option>
+                <option value="punch">Diğer Geçiş (punch)</option>
               </select>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">

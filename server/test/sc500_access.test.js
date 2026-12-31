@@ -147,7 +147,7 @@ describe('sc500_access_commands (HTTPS Long-Polling)', () => {
         if (sql.startsWith('SELECT id, status')) return { rows: [{ id: 10, status }] };
         if (sql.startsWith('UPDATE sc500_bridge_commands')) {
           status = params[1];
-          return { rowCount: 1, rows: [] };
+          return { rowCount: 1, rows: [{ id: 10 }] };
         }
         return { rows: [] };
       },

@@ -644,6 +644,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isPhoneOnWifi = false;
 
   bool _isDeviceLocalReachable = false;
+  bool _hasCachedSc500Qr = false;
 
   // Kullanıcı Yönetimi
 
@@ -837,6 +838,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     _interfaceMode.addListener(_onInterfaceModeChanged);
     unawaited(_interfaceMode.setAccount(session?.id));
+    unawaited(_refreshCachedSc500QrFlag());
 
     _lastSyncedFullName = session?.fullName ?? '';
     _lastSyncedEmail = session?.email ?? '';
@@ -2950,16 +2952,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         ),
-      if (door?.hasSc500Device == true)
+      if (door?.hasSc500Device == true || _hasCachedSc500Qr)
         YanMenuAction(
           icon: Icons.qr_code_rounded,
           title: 'SC500D Çevrimdışı QR',
           onTap: act(
-            () => ResidentDoorActions.showSc500OfflineQr(
-              context,
-              door: door,
-              authService: widget.authService,
-            ),
+            () => door != null
+                ? ResidentDoorActions.showSc500OfflineQr(
+                    context,
+                    door: door,
+                    authService: widget.authService,
+                  )
+                : ResidentDoorActions.showAnyCachedSc500OfflineQr(
+                    context,
+                    authService: widget.authService,
+                  ),
           ),
         ),
       if (ResidentDoorActions.canScanScreenQr(door))
@@ -6460,6 +6467,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!confirmed || !mounted) return;
     if (_startDrawerOpen) Navigator.pop(context);
     unawaited(widget.authService.logout());
+  }
+
+  Future<void> _refreshCachedSc500QrFlag() async {
+    final creds = await widget.authService.loadCachedSc500Credentials();
+    if (!mounted) return;
+    final hasAny = creds.isNotEmpty;
+    if (hasAny != _hasCachedSc500Qr) {
+      setState(() => _hasCachedSc500Qr = hasAny);
+    }
   }
 
   /// P2-26: genel yenileme ("Yenile" düğmesi ve aşağı çekme ortak yolu). Sürerken ikinci tur başlamaz, düğme meşgul

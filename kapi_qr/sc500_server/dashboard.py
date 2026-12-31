@@ -14,8 +14,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import segno
 
 from config import BridgeConfig, save_config
-from log_redact import mask_card, mask_secret_preview
-from qr_auth import generate_gq1_qr, generate_signed_offline_qr, generate_totp_qr
+from log_redact import mask_card, mask_secret_preview, redact_text
+from qr_auth import _PLACEHOLDER_QR_SECRETS, generate_gq1_qr, generate_signed_offline_qr, generate_totp_qr
 from remote_bridge import RemoteCloudBridge
 from sc500_ws import SC500WebSocketManager
 from storage import BridgeStorage, now_str
@@ -115,9 +115,21 @@ class DashboardServer:
                 **generate_gq1_qr(int(site_code), enrollid, secret, period=30),
                 "format": "GQ1",
             }
+        raw_secret = str(self.cfg.offline_qr_secret or "").strip()
+        if (
+            not self.cfg.remote_enabled
+            and bool(getattr(self.cfg, "legacy_shared_qr_enabled", False))
+            and raw_secret not in _PLACEHOLDER_QR_SECRETS
+        ):
+            return {
+                **generate_totp_qr(enrollid, self.cfg.offline_qr_secret, self.cfg.offline_qr_prefix, period=30),
+                "format": "LEGACY",
+            }
         return {
-            **generate_totp_qr(enrollid, self.cfg.offline_qr_secret, self.cfg.offline_qr_prefix, period=30),
-            "format": "LEGACY",
+            "qr": "",
+            "expires_in": 0,
+            "period": 30,
+            "format": "UNAVAILABLE",
         }
 
     def start(self):
@@ -192,15 +204,32 @@ class DashboardServer:
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(code, body, "application/json; charset=utf-8")
 
+            def _check_origin(self) -> bool:
+                req_origin = (self.headers.get("Origin") or "").strip()
+                if not req_origin:
+                    return True
+                parsed_orig = urlparse(req_origin)
+                orig_netloc = (parsed_orig.netloc or "").strip().lower()
+                host_hdr = (self.headers.get("Host") or "").strip().lower()
+                if orig_netloc and host_hdr and orig_netloc == host_hdr:
+                    return True
+                raw_cfg = str(parent.cfg.cors_allowed_origins or "").strip()
+                if raw_cfg and raw_cfg != "*":
+                    allowed = {item.strip().lower() for item in raw_cfg.split(",") if item.strip()}
+                    if req_origin.lower() in allowed:
+                        return True
+                self._send_json(403, {"ok": False, "code": "FORBIDDEN_ORIGIN", "error": "Origin reddedildi."})
+                return False
+
             def _read_json(self) -> dict:
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    raise ValueError("Content-Type application/json olmalidir.")
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0:
                     return {}
                 if length > 2 * 1024 * 1024:
                     raise ValueError("Istek govdesi cok buyuk (maks 2 MB).")
-                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-                if ctype and ctype != "application/json":
-                    raise ValueError("Content-Type application/json olmalidir.")
                 return json.loads(self.rfile.read(length).decode("utf-8"))
 
             def _reject_if_remote_managed(self, message: str = "Bu islem uzak sunucudan yonetilir (salt-okunur mod).") -> bool:
@@ -379,6 +408,7 @@ class DashboardServer:
                                 "tls_relax_x509_strict": bool(getattr(parent.cfg, "tls_relax_x509_strict", False)),
                                 "tls_ca_bundle": str(getattr(parent.cfg, "tls_ca_bundle", "") or ""),
                                 "card_uid_format": parent.cfg.card_uid_format,
+                                "local_ctrl_accept_v2": bool(getattr(parent.cfg, "local_ctrl_accept_v2", True)),
                                 "has_api_token": bool(parent.cfg.api_token),
                                 "api_token_masked": mask_secret_preview(parent.cfg.api_token),
                                 "has_offline_qr_secret": bool(parent.cfg.offline_qr_secret),
@@ -469,8 +499,8 @@ class DashboardServer:
                     for e in events:
                         writer.writerow([
                             e["id"], e["event_time"], e["sn"], e["kind"], e["enrollid"],
-                            e["mode"], e["inout"], e["event_code"], e["qr_code"],
-                            e["access"], e["source"], e["synced"], e["detail"],
+                            e["mode"], e["inout"], e["event_code"], "",
+                            e["access"], e["source"], e["synced"], redact_text(str(e.get("detail") or "")),
                         ])
                     csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
                     self._send_bytes(
@@ -505,6 +535,17 @@ class DashboardServer:
                         parent.sc500.fetch_device_users(sn, with_details=details, import_to_local=imp),
                         timeout=60.0,
                     )
+                    if res.get("ok") and isinstance(res.get("users"), list):
+                        masked_users = []
+                        for u in res["users"]:
+                            u_copy = dict(u)
+                            raw_pin = str(u_copy.pop("pin", "") or "").strip()
+                            u_copy["has_pin"] = bool(raw_pin)
+                            raw_card = str(u_copy.get("card_no") or "").strip()
+                            u_copy["has_card"] = bool(raw_card)
+                            u_copy["card_no"] = mask_card(raw_card) if raw_card else ""
+                            masked_users.append(u_copy)
+                        res = {**res, "users": masked_users}
                     self._send_json(200 if res.get("ok") else 400, res)
 
                 else:
@@ -528,6 +569,8 @@ class DashboardServer:
                 if parsed.path.startswith("/api/"):
                     if not self._check_api_auth(qs):
                         return
+                    if not self._check_origin():
+                        return
                 try:
                     body = self._read_json()
                 except Exception as exc:
@@ -548,8 +591,9 @@ class DashboardServer:
                     payload = body.get("payload") or {}
                     cmd_name = str(payload.get("cmd") or "").strip().lower()
                     blocked_remote_cmds = {
-                        "cleanuser", "initsys", "cleanadmin", "cleanlog",
+                        "cleanuser", "initsys", "cleanadmin", "cleanlog", "cleanlogphoto",
                         "setuserinfo", "deleteuser", "enableuser", "setdevinfo", "setuserlock",
+                        "setdevlock", "opendoor",
                     }
                     if cmd_name in blocked_remote_cmds and self._reject_if_remote_managed(
                         f"'{cmd_name}' komutu uzak yonetimli modda engellendi."
@@ -639,11 +683,28 @@ class DashboardServer:
                         )
                         return
                     enrollid = int(body["enrollid"])
+                    existing_u = parent.storage.get_user_by_id(enrollid) or {}
+                    if bool(body.get("clear_card", False)):
+                        card_no_val = ""
+                    elif "card_no" not in body:
+                        card_no_val = str(existing_u.get("card_no") or "")
+                    else:
+                        raw_card = str(body.get("card_no") or "").strip()
+                        if raw_card.startswith("****"):
+                            card_no_val = str(existing_u.get("card_no") or "")
+                        else:
+                            card_no_val = raw_card
+                    if bool(body.get("clear_pin", False)):
+                        pin_val = ""
+                    elif "pin" not in body or not str(body.get("pin") or "").strip():
+                        pin_val = str(existing_u.get("pin") or "")
+                    else:
+                        pin_val = str(body.get("pin") or "").strip()
                     u = parent.storage.upsert_user(
                         enrollid=enrollid,
                         name=str(body.get("name", "")),
-                        card_no=str(body.get("card_no", "")),
-                        pin=str(body.get("pin", "")),
+                        card_no=card_no_val,
+                        pin=pin_val,
                         admin=int(body.get("admin", 0)),
                         valid_from=str(body.get("valid_from", "2020-01-01 00:00:00")),
                         valid_to=str(body.get("valid_to", "2099-12-31 23:59:59")),
@@ -688,6 +749,14 @@ class DashboardServer:
                     self._send_json(200, {"ok": True})
 
                 elif parsed.path == "/api/qr/sign":
+                    if self._reject_if_remote_managed("Legacy QR imzalama uzak yonetimli modda kapali."):
+                        return
+                    if not bool(getattr(parent.cfg, "legacy_shared_qr_enabled", False)):
+                        self._send_json(403, {"ok": False, "code": "LEGACY_QR_DISABLED", "error": "Legacy ortak QR imzalama kapali."})
+                        return
+                    if str(parent.cfg.offline_qr_secret or "").strip() in _PLACEHOLDER_QR_SECRETS:
+                        self._send_json(400, {"ok": False, "code": "PLACEHOLDER_SECRET", "error": "Gecerli offline_qr_secret tanimli degil."})
+                        return
                     qr = generate_signed_offline_qr(
                         enrollid=int(body.get("enrollid", 1)),
                         ttl_seconds=int(body.get("ttl_seconds", 300)),
@@ -700,13 +769,24 @@ class DashboardServer:
                 elif parsed.path == "/api/bridge/config":
                     str_fields = [
                         "remote_api_base", "remote_ws_url", "remote_logs_endpoint",
+                        "remote_sync_endpoint",
                         "remote_users_endpoint", "remote_qrcodes_endpoint",
-                        "site_id", "site_code", "bridge_id", "api_token", "offline_qr_secret", "offline_qr_prefix",
-                        "tls_ca_bundle",
+                        "site_id", "site_code", "bridge_id", "offline_qr_prefix",
+                        "card_uid_format", "tls_ca_bundle",
                     ]
                     for f in str_fields:
                         if f in body:
                             setattr(parent.cfg, f, str(body[f]).strip())
+                    if bool(body.get("clear_api_token", False)):
+                        parent.cfg.api_token = ""
+                    elif "api_token" in body and str(body["api_token"]).strip():
+                        parent.cfg.api_token = str(body["api_token"]).strip()
+                    if bool(body.get("clear_offline_qr_secret", False)):
+                        parent.cfg.offline_qr_secret = ""
+                    elif "offline_qr_secret" in body and str(body["offline_qr_secret"]).strip():
+                        parent.cfg.offline_qr_secret = str(body["offline_qr_secret"]).strip()
+                    if "local_ctrl_accept_v2" in body:
+                        parent.cfg.local_ctrl_accept_v2 = bool(body["local_ctrl_accept_v2"])
                     if "tls_relax_x509_strict" in body:
                         parent.cfg.tls_relax_x509_strict = bool(body["tls_relax_x509_strict"])
                     if "remote_enabled" in body:
@@ -759,6 +839,8 @@ class DashboardServer:
                 qs = parse_qs(parsed.query)
                 if parsed.path.startswith("/api/"):
                     if not self._check_api_auth(qs):
+                        return
+                    if not self._check_origin():
                         return
                 if parsed.path == "/api/qrcodes":
                     if self._reject_if_remote_managed("QR kodlar uzak sunucudan yonetilir (salt-okunur mod)."):

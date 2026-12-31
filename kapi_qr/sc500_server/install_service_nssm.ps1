@@ -32,6 +32,12 @@ if (-not (Test-Path $NssmExe)) {
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
+# 1b. config.json NTFS ACL kisitlamasi (LocalMachine DPAPI yalniz SYSTEM ve Administrators tarafindan okunabilsin)
+$ConfigPath = Join-Path $ServerDir "config.json"
+if (Test-Path $ConfigPath) {
+    icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+}
+
 # 2. Guvenlik duvari kurallari (yalniz Private,Domain — WAN'a kesinlikle kapali)
 $FirewallRules = @(
     @{ Name = "SC500D WebSocket 7788"; Direction = "Inbound"; Protocol = "TCP"; LocalPort = 7788 },

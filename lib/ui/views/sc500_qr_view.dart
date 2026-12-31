@@ -27,6 +27,7 @@ class _Sc500QrViewState extends State<Sc500QrView> {
   Timer? _ticker;
   Sc500GeneratedQr? _currentQr;
   bool _refreshing = false;
+  bool _revoked = false;
 
   @override
   void initState() {
@@ -76,6 +77,9 @@ class _Sc500QrViewState extends State<Sc500QrView> {
       if (!mounted) return;
       if (updated != null) {
         _cred = updated;
+        _revoked = false;
+      } else {
+        _revoked = true;
       }
       _updateQr();
     } finally {
@@ -90,7 +94,7 @@ class _Sc500QrViewState extends State<Sc500QrView> {
     final now = DateTime.now();
     final expired = _cred.isExpiredAt(now);
     final notYetValid = _cred.isNotYetValidAt(now);
-    final blocked = expired || notYetValid;
+    final blocked = _revoked || expired || notYetValid;
     final period = (qr?.periodSeconds ?? 30).toDouble();
     final remaining = qr?.remainingSeconds ?? 0;
     final progress = (remaining / period).clamp(0.0, 1.0);
@@ -138,9 +142,11 @@ class _Sc500QrViewState extends State<Sc500QrView> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        expired
-                            ? 'QR geçiş yetkinizin süresi dolmuş.'
-                            : 'QR geçiş yetkiniz henüz başlamadı.',
+                        _revoked
+                            ? 'Bu kapı için QR geçiş yetkiniz kaldırıldı veya bulunamadı.'
+                            : (expired
+                                ? 'QR geçiş yetkinizin süresi dolmuş.'
+                                : 'QR geçiş yetkiniz henüz başlamadı.'),
                         textAlign: TextAlign.center,
                         style: theme.textTheme.titleMedium,
                       ),

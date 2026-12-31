@@ -18,8 +18,10 @@ def compute_event_uid(
     mode: Any,
     event_code: Any,
     qr_code: str = "",
+    kind: str = "",
 ) -> str:
-    payload = f"{sn}|{enrollid}|{event_time}|{mode}|{event_code}|{qr_code}"
+    base = f"{sn}|{enrollid}|{event_time}|{mode}|{event_code}|{qr_code}"
+    payload = f"{base}|{kind}" if kind else base
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -512,7 +514,7 @@ class BridgeStorage:
                 """
                 SELECT enrollid, COUNT(*) AS cnt, MAX(event_time) AS last_at
                 FROM access_events
-                WHERE enrollid > 0 AND kind IN ('punch', 'qrcode')
+                WHERE enrollid > 0 AND kind IN ('punch', 'card', 'pin', 'face', 'qrcode')
                 GROUP BY enrollid
                 """
             ).fetchall()
@@ -538,7 +540,7 @@ class BridgeStorage:
                 SELECT id, event_time, sn, kind, mode, access, source, detail, photo_path, synced
                 FROM access_events
                 WHERE enrollid=?
-                ORDER BY id DESC
+                ORDER BY event_time DESC, id DESC
                 LIMIT ?
                 """,
                 (int(enrollid), int(limit)),
@@ -670,7 +672,7 @@ class BridgeStorage:
         """Returns (inserted_new, event_uid). Safe against duplicate delivery."""
         ev_time = event_time or now_str()
         pc_rx = now_str()
-        uid = event_uid or compute_event_uid(sn, enrollid, ev_time, mode, event_code, qr_code)
+        uid = event_uid or compute_event_uid(sn, enrollid, ev_time, mode, event_code, qr_code, kind=kind)
         synced_val = 0 if needs_remote_sync else -1
         with self.lock:
             try:

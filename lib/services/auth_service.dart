@@ -303,13 +303,17 @@ class AuthService extends ChangeNotifier {
       // saklanır. Depolama hataları girişi etkilemez. ÇIKIŞTA silinmez (bkz. [LoginDeviceTokenStore]).
       final deviceToken = await _deviceTokenStore.read(email);
       String? issuedDeviceToken;
-      _session = await api.login(
+      final nextSession = await api.login(
         email: email,
         password: password,
         role: role,
         deviceToken: deviceToken,
         onDeviceToken: (token) => issuedDeviceToken = token,
       );
+      if (_session?.id != nextSession.id) {
+        await _resetCachesForUserSwitch();
+      }
+      _session = nextSession;
       final issued = issuedDeviceToken;
       if (issued != null) {
         final active = _session;
@@ -358,6 +362,9 @@ class AuthService extends ChangeNotifier {
     String? fallbackEmail,
     Map<String, dynamic>? payload,
   }) async {
+    if (_session?.id != session.id) {
+      await _resetCachesForUserSwitch();
+    }
     _session = session;
     if (issuedDeviceToken != null) {
       await _deviceTokenStore.save(<String?>[
@@ -613,7 +620,11 @@ class AuthService extends ChangeNotifier {
   /// Oturum `trialExpiresAt` taşır (üstte "Deneme - X saat kaldı" şeridi). Hata mesajı ya da null (başarı).
   Future<String?> loginWithTrialCode({required String code}) async {
     try {
-      _session = await api.redeemTrialCode(code: code);
+      final nextSession = await api.redeemTrialCode(code: code);
+      if (_session?.id != nextSession.id) {
+        await _resetCachesForUserSwitch();
+      }
+      _session = nextSession;
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
@@ -815,7 +826,11 @@ class AuthService extends ChangeNotifier {
     required String code,
   }) async {
     try {
-      _session = await api.verifyIndividualCode(email: email, code: code);
+      final nextSession = await api.verifyIndividualCode(email: email, code: code);
+      if (_session?.id != nextSession.id) {
+        await _resetCachesForUserSwitch();
+      }
+      _session = nextSession;
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
@@ -1046,13 +1061,17 @@ class AuthService extends ChangeNotifier {
     String? phoneNumber,
   }) async {
     try {
-      _session = await api.register(
+      final nextSession = await api.register(
         fullName: fullName,
         email: email,
         password: password,
         role: role,
         phoneNumber: phoneNumber,
       );
+      if (_session?.id != nextSession.id) {
+        await _resetCachesForUserSwitch();
+      }
+      _session = nextSession;
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
@@ -1094,6 +1113,8 @@ class AuthService extends ChangeNotifier {
     _localDoorCache.clear();
     _doorStatusCloudDown.clear();
     _nfcDoorTapDebouncer.clear();
+    _lastSc500CredentialsRefreshAt = null;
+    _localDoorService.clearCache();
     // Arayüz hemen giriş ekranına dönsün; temizlik arka planda tamamlanır.
     _notifySafely();
 
@@ -3383,7 +3404,7 @@ class AuthService extends ChangeNotifier {
         doorId: doorId,
       );
       _doorStatusCloudDown.remove(doorId);
-      await _cacheLocalDoorAccess(status);
+      await _cacheLocalDoorAccess(status, expectedToken: active.token);
       return (status, null);
     } on ApiException catch (e) {
       if (_isCloudUnreachableError(e)) {
@@ -3491,6 +3512,26 @@ class AuthService extends ChangeNotifier {
   final Sc500QrService _sc500QrService = Sc500QrService();
   DateTime? _lastSc500CredentialsRefreshAt;
 
+  Future<void> _resetCachesForUserSwitch() async {
+    _lastMyDoors = null;
+    _lastMyModules = null;
+    _doorControlClosedSites.clear();
+    _localDoorCache.clear();
+    _doorStatusCloudDown.clear();
+    _nfcDoorTapDebouncer.clear();
+    _lastSc500CredentialsRefreshAt = null;
+    _localDoorService.clearCache();
+    try {
+      await _secureStorage.delete(key: _localDoorCacheKey);
+    } catch (_) {}
+    try {
+      await _sc500QrService.clear();
+    } catch (_) {}
+  }
+
+  Future<List<Sc500QrCredential>> loadCachedSc500Credentials() =>
+      _sc500QrService.loadCachedCredentials();
+
   Future<List<Sc500QrCredential>> refreshSc500Credentials({
     bool force = false,
   }) async {
@@ -3507,11 +3548,19 @@ class AuthService extends ChangeNotifier {
     }
     _lastSc500CredentialsRefreshAt = now;
     try {
-      return await _sc500QrService.refreshFromServer(
+      final creds = await _sc500QrService.refreshFromServer(
         baseUri: Uri.parse(api.baseUrl),
         accessToken: active.token,
+        isStillCurrent: () => _session?.token == active.token,
       );
+      if (_session?.token != active.token) {
+        return const <Sc500QrCredential>[];
+      }
+      return creds;
     } catch (_) {
+      if (_session?.token != active.token) {
+        return const <Sc500QrCredential>[];
+      }
       return _sc500QrService.loadCachedCredentials();
     }
   }
@@ -3647,7 +3696,7 @@ class AuthService extends ChangeNotifier {
           rethrow;
         }
       }
-      unawaited(_cacheLocalDoorAccess(status));
+      unawaited(_cacheLocalDoorAccess(status, expectedToken: active.token));
       return (status, null);
     } on ApiException catch (e) {
       _handleSessionError(e, usedToken: active.token);
@@ -4202,7 +4251,13 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _cacheLocalDoorAccess(DoorRuntimeStatus status) async {
+  Future<void> _cacheLocalDoorAccess(
+    DoorRuntimeStatus status, {
+    String? expectedToken,
+  }) async {
+    if (expectedToken != null && _session?.token != expectedToken) {
+      return;
+    }
     final uid = status.deviceUid.trim().toUpperCase();
     if (uid.isEmpty) {
       return;
@@ -4281,14 +4336,13 @@ class AuthService extends ChangeNotifier {
         if (cached == null || !cached.isUsable) return false;
         if (!await _localDoorService.hasLocalWifiConnection()) return false;
         final live = _localDoorService.getCachedDevice(uid);
-        if (live == null || !live.isFresh) return false;
 
         final res = await _localDoorService.openDoor(
           LocalDoorAccess(
             deviceUid: uid,
             token: cached.token,
-            ip: live.ip,
-            port: live.port,
+            ip: live?.ip ?? cached.ip,
+            port: live?.port ?? cached.port,
             updatedAt: cached.updatedAt,
             proto: cached.proto,
             userCode: cached.userCode,
@@ -4302,7 +4356,7 @@ class AuthService extends ChangeNotifier {
                 .notifyLocalDoorOpened(
                   token: active.token,
                   doorId: t.doorId,
-                  localIp: res.ip ?? live.ip,
+                  localIp: res.ip ?? live?.ip ?? cached.ip,
                   triggerSource: NfcDoorTagPayload.triggerSource,
                 )
                 .catchError((Object e) {
@@ -4320,12 +4374,36 @@ class AuthService extends ChangeNotifier {
       },
       tryOpenRemote: (t) async {
         try {
-          final status = await api.openDoor(
-            token: active.token,
-            doorId: t.doorId,
-            triggerSource: NfcDoorTagPayload.triggerSource,
-          );
-          unawaited(_cacheLocalDoorAccess(status));
+          DoorRuntimeStatus status;
+          try {
+            status = await api.openDoor(
+              token: active.token,
+              doorId: t.doorId,
+              triggerSource: NfcDoorTagPayload.triggerSource,
+            );
+          } on ApiException catch (geoErr) {
+            if (geoErr.statusCode == 403 &&
+                geoErr.code == 'GEOFENCE_LOCATION_REQUIRED') {
+              final fix = await _locationProvider();
+              final position = fix.position;
+              if (position == null) {
+                return NfcRemoteOpenAttempt(
+                  ok: false,
+                  message: fix.errorMessage ?? geoErr.message,
+                  unauthorized: true,
+                );
+              }
+              status = await api.openDoor(
+                token: active.token,
+                doorId: t.doorId,
+                location: GeofenceService.locationRequestFields(position),
+                triggerSource: NfcDoorTagPayload.triggerSource,
+              );
+            } else {
+              rethrow;
+            }
+          }
+          unawaited(_cacheLocalDoorAccess(status, expectedToken: active.token));
           return NfcRemoteOpenAttempt(
             ok: true,
             message: '${status.door.doorName} için açma komutu gönderildi.',
@@ -4361,19 +4439,28 @@ class AuthService extends ChangeNotifier {
     DoorRecord door, {
     String? triggerSource,
   }) async {
-    final uid = door.effectiveDeviceUid?.trim().toUpperCase();
-    if (uid == null || uid.isEmpty) {
+    final candidates = door.localControlCandidateUids;
+    if (candidates.isEmpty) {
       return null;
     }
-    final cached = _localDoorCache[uid];
-    if (cached == null || !cached.isUsable || (!cached.hasToken && !cached.hasV3Credentials)) {
+    String? chosenUid;
+    CachedDeviceLocation? liveBeacon;
+    for (final uid in candidates) {
+      final cached = _localDoorCache[uid];
+      if (cached == null || !cached.isUsable || (!cached.hasToken && !cached.hasV3Credentials)) {
+        continue;
+      }
+      final beacon = _localDoorService.getCachedDevice(uid);
+      if (beacon != null && beacon.isFresh) {
+        chosenUid = uid;
+        liveBeacon = beacon;
+        break;
+      }
+    }
+    if (chosenUid == null || liveBeacon == null) {
       return null;
     }
     if (!await _localDoorService.hasLocalWifiConnection()) {
-      return null;
-    }
-    final liveBeacon = _localDoorService.getCachedDevice(uid);
-    if (liveBeacon == null || !liveBeacon.isFresh) {
       return null;
     }
 
@@ -4383,6 +4470,7 @@ class AuthService extends ChangeNotifier {
     final localResult = await _tryOpenDoorLocally(
       door,
       triggerSource: triggerSource,
+      preferredUid: chosenUid,
     );
     if (localResult != null && localResult.$1 != null) {
       return localResult;
@@ -4396,8 +4484,18 @@ class AuthService extends ChangeNotifier {
   Future<(DoorRuntimeStatus?, String?)?> _tryOpenDoorLocally(
     DoorRecord door, {
     String? triggerSource,
+    String? preferredUid,
   }) async {
-    final uid = door.effectiveDeviceUid?.trim().toUpperCase();
+    String? uid = preferredUid?.trim().toUpperCase();
+    if (uid == null || uid.isEmpty) {
+      for (final cand in door.localControlCandidateUids) {
+        final c = _localDoorCache[cand];
+        if (c != null && c.isUsable && (c.hasToken || c.hasV3Credentials)) {
+          uid = cand;
+          break;
+        }
+      }
+    }
     if (uid == null || uid.isEmpty) {
       return null;
     }
@@ -4427,6 +4525,10 @@ class AuthService extends ChangeNotifier {
       triggerSource: triggerSource,
     );
     if (!result.ok) {
+      if (result.revoked) {
+        _localDoorCache.remove(uid);
+        unawaited(_persistLocalDoorCache());
+      }
       return (null, result.message);
     }
 

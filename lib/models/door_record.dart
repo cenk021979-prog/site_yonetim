@@ -145,6 +145,18 @@ class DoorRecord {
   String? get effectiveDeviceUid =>
       hasDevice ? assignedDeviceUid : (hasSc500Device ? sc500LocalUid : null);
 
+  /// Yerel ağ (UDP) kontrolünde denenecek aday cihaz UID'leri (hibrit kapılarda her ikisi de).
+  List<String> get localControlCandidateUids {
+    final out = <String>[];
+    for (final raw in [assignedDeviceUid, sc500LocalUid]) {
+      final clean = raw?.trim().toUpperCase() ?? '';
+      if (clean.isNotEmpty && !out.contains(clean)) {
+        out.add(clean);
+      }
+    }
+    return out;
+  }
+
   /// Karekod okutarak açarken konumun istemci tarafından GÖNDERİLMESİ gerekir mi?
   /// Site konum doğrulaması açıksa; ayrıca ekransız (statik UID karekodlu) cihazlarda sunucu
   /// site bayrağından bağımsız olarak konum ister (sözleşme C3).

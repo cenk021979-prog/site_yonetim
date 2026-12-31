@@ -350,6 +350,97 @@ class TestAllowlistAndDashboardHardening(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.storage.get_user_by_id(701))
         self.assertIsNotNone(self.storage.get_user_by_id(702))
 
+    async def test_paket4a1_secret_preservation_csrf_stats_and_device_mask(self):
+        from unittest.mock import patch
+
+        base = "http://127.0.0.1:18180"
+
+        def _req(path, payload=None, method="POST", headers=None):
+            hdrs = dict(headers or {})
+            data = json.dumps(payload).encode("utf-8") if payload is not None else b""
+            req = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.read().decode("utf-8")
+
+        # BRIDGE-C1: blank api_token/offline_qr_secret preserves existing values
+        with patch("dashboard.save_config"):
+            st, _ = await asyncio.to_thread(
+                _req,
+                "/api/bridge/config",
+                {
+                    "api_token": "",
+                    "offline_qr_secret": "",
+                    "site_code": "1234",
+                    "local_ctrl_accept_v2": False,
+                },
+                "POST",
+                {"Content-Type": "application/json"},
+            )
+            self.assertEqual(st, 200)
+        self.assertTrue(self.cfg.api_token.startswith("1.abcdef"))
+        self.assertEqual(self.cfg.offline_qr_secret, "super-secret-qr")
+        self.assertEqual(self.cfg.site_code, "1234")
+        self.assertFalse(self.cfg.local_ctrl_accept_v2)
+
+        # BRIDGE-H1: masked card_no and blank pin preserve existing values unless clear_* set
+        self.storage.upsert_user(enrollid=801, name="CardPin", card_no="0004549082", pin="0042")
+        st_keep, _ = await asyncio.to_thread(
+            _req,
+            "/api/users",
+            {"enrollid": 801, "name": "CardPin Updated", "card_no": "****9082", "pin": ""},
+            "POST",
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_keep, 200)
+        u801 = self.storage.get_user_by_id(801)
+        self.assertEqual(u801["card_no"], "0004549082")
+        self.assertEqual(u801["pin"], "0042")
+
+        st_clear, _ = await asyncio.to_thread(
+            _req,
+            "/api/users",
+            {"enrollid": 801, "name": "CardPin Cleared", "clear_card": True, "clear_pin": True},
+            "POST",
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_clear, 200)
+        u801_c = self.storage.get_user_by_id(801)
+        self.assertEqual(u801_c["card_no"], "")
+        self.assertEqual(u801_c["pin"], "")
+
+        # BRIDGE-H2: /api/device/users masks card_no and removes pin
+        async def _fake_fetch(sn, with_details=True, import_to_local=False):
+            return {"ok": True, "count": 1, "users": [{"enrollid": 1, "card_no": "0004549082", "pin": "1234", "name": "A"}]}
+        with patch.object(self.mgr, "fetch_device_users", side_effect=_fake_fetch):
+            _, body_du = await asyncio.to_thread(_req, "/api/device/users?sn=SC500D-OK", None, "GET", None)
+            du = json.loads(body_du)
+        self.assertEqual(du["users"][0]["card_no"], "****9082")
+        self.assertNotIn("pin", du["users"][0])
+        self.assertTrue(du["users"][0]["has_pin"])
+
+        # BRIDGE-H3: foreign Origin blocked with 403, missing Content-Type blocked with 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_orig:
+            await asyncio.to_thread(
+                _req,
+                "/api/settings",
+                {"allow_all_qr": False},
+                "POST",
+                {"Content-Type": "application/json", "Origin": "http://evil.example"},
+            )
+        self.assertEqual(ctx_orig.exception.code, 403)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx_ct:
+            await asyncio.to_thread(_req, "/api/settings", None, "POST", {})
+        self.assertEqual(ctx_ct.exception.code, 400)
+
+        # Stats count card/pin/face kinds
+        self.storage.record_event(sn="SC500D-OK", kind="card", detail="c", enrollid=801, event_time="2026-12-31 12:00:00")
+        self.storage.record_event(sn="SC500D-OK", kind="pin", detail="p", enrollid=801, event_time="2026-12-31 12:01:00")
+        self.storage.record_event(sn="SC500D-OK", kind="face", detail="f", enrollid=801, event_time="2026-12-31 12:02:00")
+        stats = self.storage.get_user_access_stats()
+        self.assertEqual(stats[801]["count"], 3)
+        self.assertEqual(stats[801]["last_at"], "2026-12-31 12:02:00")
+
 
 if __name__ == "__main__":
     unittest.main()

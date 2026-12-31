@@ -192,6 +192,8 @@ def verify_qr(
                 return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Henuz Baslamadi", "user_not_yet_valid")
             if user["valid_to"] and now_s > user["valid_to"]:
                 return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Uyelik Suresi Doldu", "user_expired")
+            if not storage.consume_totp_step(enrollid, step, now_ts=ts):
+                return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "QR Zaten Kullanildi", "totp_replay")
             return QRDecision(1, enrollid, user["name"] or f"Uye #{enrollid}", "Hosgeldiniz", "totp_ok")
 
         return QRDecision(0, enrollid, "Kayitsiz", "Kullanici Bulunamadi", "totp_unknown_user")
@@ -222,13 +224,12 @@ def verify_qr(
             if not storage.consume_offline_qr_nonce(token_hash, enrollid):
                 return QRDecision(0, enrollid, "Kullanildi", "QR Zaten Kullanildi", "signed_replay")
 
-        user_name = f"Uye #{enrollid}"
-        for u in storage.list_users():
-            if u["enrollid"] == enrollid:
-                if not u["enabled"]:
-                    return QRDecision(0, enrollid, u["name"] or user_name, "Hesap Pasif", "user_disabled")
-                user_name = u["name"] or user_name
-                break
+        user = storage.get_user_by_id(enrollid)
+        if not user:
+            return QRDecision(0, enrollid, "Kayitsiz", "Kullanici Bulunamadi", "signed_unknown_user")
+        if user.get("deleted") or not user.get("enabled"):
+            return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Hesap Pasif", "user_disabled")
+        user_name = user["name"] or f"Uye #{enrollid}"
 
         return QRDecision(1, enrollid, user_name, "Hosgeldiniz", "signed_ok")
 

@@ -6,6 +6,7 @@ import sys
 from ctypes import wintypes
 
 DPAPI_PREFIX = "dpapi:"
+DPAPI_LM_PREFIX = "dpapi:lm:"
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
 CRYPTPROTECT_LOCAL_MACHINE = 0x04
 
@@ -30,7 +31,9 @@ def protect_secret(plain: str, machine_scope: bool = True) -> str:
     On non-Windows platforms returns the input unchanged.
     """
     text = str(plain or "")
-    if not text or text.startswith(DPAPI_PREFIX):
+    if not text or text.startswith(DPAPI_LM_PREFIX):
+        return text
+    if text.startswith(DPAPI_PREFIX):
         return text
     if not is_dpapi_supported():
         return text
@@ -56,20 +59,22 @@ def protect_secret(plain: str, machine_scope: bool = True) -> str:
         raise OSError("Windows DPAPI CryptProtectData failed")
     try:
         encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
-        return DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
+        prefix = DPAPI_LM_PREFIX if machine_scope else DPAPI_PREFIX
+        return prefix + base64.b64encode(encrypted).decode("ascii")
     finally:
         kernel32.LocalFree(out_blob.pbData)
 
 
 def unprotect_secret(value: str) -> str:
-    """Decrypts a 'dpapi:<base64>' secret; plaintext values pass through unchanged."""
+    """Decrypts a 'dpapi:lm:<base64>' or legacy 'dpapi:<base64>' secret."""
     text = str(value or "")
-    if not text or not text.startswith(DPAPI_PREFIX):
+    if not text or (not text.startswith(DPAPI_LM_PREFIX) and not text.startswith(DPAPI_PREFIX)):
         return text
     if not is_dpapi_supported():
         raise RuntimeError("DPAPI secret cannot be decrypted on a non-Windows host")
 
-    raw = base64.b64decode(text[len(DPAPI_PREFIX):].encode("ascii"))
+    prefix_len = len(DPAPI_LM_PREFIX) if text.startswith(DPAPI_LM_PREFIX) else len(DPAPI_PREFIX)
+    raw = base64.b64decode(text[prefix_len:].encode("ascii"))
     in_buf = ctypes.create_string_buffer(raw, len(raw))
     in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
     out_blob = _DATA_BLOB()

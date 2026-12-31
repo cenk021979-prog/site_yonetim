@@ -25,5 +25,9 @@ $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force | Out-Null
+$ConfigPath = Join-Path $ServerDir "config.json"
+if (Test-Path $ConfigPath) {
+    icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+}
 Write-Host "Kurulum tamamlandi: '$TaskName' Windows acilisinda otomatik baslayacak."
 Write-Host "Hemen baslatmak icin: Start-ScheduledTask -TaskName '$TaskName'"

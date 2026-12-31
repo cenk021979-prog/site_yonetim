@@ -139,15 +139,15 @@ export function initUserModal(refreshFn) {
   document.getElementById("btnSubmitUser").addEventListener("click", async () => {
     const enrollid = parseInt(document.getElementById("mId").value, 10);
     if (!enrollid) return toast("Geçerli bir sayısal ID girin", "err");
-    const res = await api("/api/users", "POST", {
+    const cardVal = document.getElementById("mCard").value.trim();
+    const pinVal = document.getElementById("mPin").value.trim();
+    const payload = {
       enrollid,
       name: document.getElementById("mName").value.trim(),
       role_label: document.getElementById("mRole").value,
       apartment: document.getElementById("mApartment").value.trim(),
       phone: document.getElementById("mPhone").value.trim(),
       plate_no: document.getElementById("mPlate").value.trim(),
-      card_no: document.getElementById("mCard").value.trim(),
-      pin: document.getElementById("mPin").value.trim(),
       admin: parseInt(document.getElementById("mAdmin").value, 10) || 0,
       weekzone: parseInt(document.getElementById("mWeekzone").value, 10) || 1,
       valid_from: document.getElementById("mFrom").value.trim(),
@@ -157,7 +157,10 @@ export function initUserModal(refreshFn) {
       notes: document.getElementById("mNotes").value.trim(),
       photo_b64: pendingPhotoB64,
       clear_photo: clearPhotoFlag,
-    });
+    };
+    if (cardVal && !cardVal.startsWith("****")) payload.card_no = cardVal;
+    if (pinVal) payload.pin = pinVal;
+    const res = await api("/api/users", "POST", payload);
     if (res.ok) {
       stopTotpLoop();
       closeModal("userModal");
@@ -238,9 +241,13 @@ export async function openEditUserModal(enrollid, initialTab = "profile") {
   document.getElementById("mApartment").value = u.apartment || "";
   document.getElementById("mPhone").value = u.phone || "";
   document.getElementById("mPlate").value = u.plate_no || "";
-  document.getElementById("mCard").value = u.card_no || "";
-  document.getElementById("mPin").value = u.pin || "";
-  document.getElementById("mPin").type = "password";
+  const cardEl = document.getElementById("mCard");
+  cardEl.value = "";
+  cardEl.placeholder = u.has_card ? `Kayıtlı (${u.card_no}) — değiştirmek için yazın` : "Kart numarası";
+  const pinEl = document.getElementById("mPin");
+  pinEl.value = "";
+  pinEl.placeholder = u.has_pin ? "Kayıtlı — değiştirmek için yazın" : "PIN şifresi";
+  pinEl.type = "password";
   document.getElementById("mAdmin").value = String(u.admin || 0);
   document.getElementById("mWeekzone").value = String(u.weekzone || 1);
   document.getElementById("mFrom").value = u.valid_from || "2020-01-01 00:00:00";

@@ -316,18 +316,22 @@ class LocalCtrlV2Server:
 
     def _bound_devices(self) -> list[dict]:
         devices = self.storage.list_devices() if self.storage else []
+        mgr_sessions = getattr(self.sc500_mgr, "sessions", None) if self.sc500_mgr is not None else None
         out = []
         for d in devices:
             uid = str(d.get("local_uid") or "").strip().upper()
             if not uid:
                 continue
+            sn = str(d.get("sn") or "")
+            if not self.allow_loopback and isinstance(mgr_sessions, dict):
+                is_online = sn in mgr_sessions
+            else:
+                is_online = bool(d.get("online")) or (isinstance(mgr_sessions, dict) and sn in mgr_sessions)
             out.append({
-                "sn": str(d.get("sn") or ""),
+                "sn": sn,
                 "local_uid": uid,
                 "token": str(d.get("local_control_token") or ""),
-                "online": bool(d.get("online")) or (
-                    self.sc500_mgr is not None and str(d.get("sn") or "") in getattr(self.sc500_mgr, "sessions", {})
-                ),
+                "online": is_online,
             })
         return out
 
@@ -530,6 +534,52 @@ class LocalCtrlV2Server:
                 return
             user_code_str = u_norm
             user_code_int = int(u_norm)
+
+        ch_ok = _is_lower_hex(ch, CH_LENGTH)
+        sig_ok = _is_lower_hex(sig, SIG_LENGTH)
+
+        # (2) Duplicate check BEFORE challenge validation (ch was already rotated on accept)
+        if ch_ok and sig_ok and state.is_duplicate(action, ch, sig, now, version=proto_version, user_code=user_code_str):
+            self._send_json(
+                self._with_nonce({"ok": True, "duplicate": True, "device_uid": uid}, nonce),
+                addr,
+            )
+            return
+
+        # (3) Challenge validity check
+        if not ch_ok or not state.matches_challenge(ch):
+            self._send_json(
+                self._with_nonce(
+                    {"ok": False, "error": "challenge", "device_uid": uid, "ch": state.ch},
+                    nonce,
+                ),
+                addr,
+            )
+            return
+
+        # (4) Constant-time HMAC verification (before revocation/validity lookup to prevent user enumeration)
+        if not sig_ok:
+            self._send_json(
+                self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                addr,
+            )
+            return
+
+        if proto_version == 3:
+            user_key = derive_local_v3_user_key(dev["token"], user_code_str)
+            expected = compute_local_v3_signature(user_key, action, uid, ch, user_code_str)
+        else:
+            expected = compute_local_v2_signature(dev["token"], action, uid, ch)
+
+        if not expected or not hmac.compare_digest(expected, sig):
+            self._send_json(
+                self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                addr,
+            )
+            return
+
+        # (4b) Authenticated v3 revocation & validity checks
+        if proto_version == 3 and user_code_int is not None:
             if self.storage and hasattr(self.storage, "get_revoked_user_codes"):
                 if user_code_int in self.storage.get_revoked_user_codes():
                     self._send_json(
@@ -555,49 +605,6 @@ class LocalCtrlV2Server:
                             addr,
                         )
                         return
-
-        ch_ok = _is_lower_hex(ch, CH_LENGTH)
-        sig_ok = _is_lower_hex(sig, SIG_LENGTH)
-
-        # (2) Duplicate check BEFORE challenge validation (ch was already rotated on accept)
-        if ch_ok and sig_ok and state.is_duplicate(action, ch, sig, now, version=proto_version, user_code=user_code_str):
-            self._send_json(
-                self._with_nonce({"ok": True, "duplicate": True, "device_uid": uid}, nonce),
-                addr,
-            )
-            return
-
-        # (3) Challenge validity check
-        if not ch_ok or not state.matches_challenge(ch):
-            self._send_json(
-                self._with_nonce(
-                    {"ok": False, "error": "challenge", "device_uid": uid, "ch": state.ch},
-                    nonce,
-                ),
-                addr,
-            )
-            return
-
-        # (4) Constant-time HMAC verification
-        if not sig_ok:
-            self._send_json(
-                self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
-                addr,
-            )
-            return
-
-        if proto_version == 3:
-            user_key = derive_local_v3_user_key(dev["token"], user_code_str)
-            expected = compute_local_v3_signature(user_key, action, uid, ch, user_code_str)
-        else:
-            expected = compute_local_v2_signature(dev["token"], action, uid, ch)
-
-        if not expected or not hmac.compare_digest(expected, sig):
-            self._send_json(
-                self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
-                addr,
-            )
-            return
 
         # (5) Relay trigger with busy guard (challenge is NOT consumed if busy/failed)
         if uid in self._busy_uids:

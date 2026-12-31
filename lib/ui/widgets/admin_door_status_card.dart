@@ -366,7 +366,13 @@ class _AdminDoorStatusCardState extends State<AdminDoorStatusCard> {
                   _buildDetailRow(context, 'Donanım Modeli', door.hardwareModelTitle),
                   _buildDetailRow(context, 'Donanım Hedefi', door.hardwareBadgeText),
                 ],
-                _buildDetailRow(context, 'Sunucu MQTT', connectionText),
+                _buildDetailRow(
+                  context,
+                  (door.hw == 'sc500d' || (!door.hasDevice && door.hasSc500Device))
+                      ? 'SC500D Köprüsü'
+                      : 'Sunucu MQTT',
+                  connectionText,
+                ),
                 _buildDetailRow(context, 'Kapı Durumu', stateText),
                 _buildDetailRow(
                   context,

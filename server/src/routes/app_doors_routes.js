@@ -154,7 +154,12 @@ appDoorsRouter.get('/app/doors/:id/status', authRequired, async (req, res) => {
       });
       if (sc500) {
         return res.status(200).json({
-          door: mapDoorRow(door),
+          door: mapDoorRow({
+            ...door,
+            sc500_local_uid: sc500.device_uid,
+            sc500_online: sc500.online,
+            hw: 'sc500d',
+          }),
           device_status: {
             device_uid: sc500.device_uid,
             mqtt_connected: false,
@@ -188,7 +193,12 @@ appDoorsRouter.get('/app/doors/:id/status', authRequired, async (req, res) => {
       });
       if (sc500 && (sc500.online === true || !localControl?.available)) {
         return res.status(200).json({
-          door: mapDoorRow(door),
+          door: mapDoorRow({
+            ...door,
+            sc500_local_uid: sc500.device_uid,
+            sc500_online: sc500.online,
+            hw: 'sc500d',
+          }),
           device_status: {
             ...deviceStatus,
             device_uid: sc500.device_uid,

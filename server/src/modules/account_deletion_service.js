@@ -860,13 +860,28 @@ async function runAttempt(userCode) {
         await reconcileApartmentAidat(client, { siteCode: num(residency.site_code), apartmentId: num(residency.apartment_id), fromDate: todayIso() });
       }
     }
+    let sc500Sites = [];
+    const sc500Sp = 'sc500_acct_del';
+    let sc500SpActive = false;
     try {
       const { isModuleActiveOnPlatform } = await import('./platform_modules_schema.js');
       if (await isModuleActiveOnPlatform('sc500_access')) {
-        const { revokeSc500AccessForUser } = await import('./sc500_access_service.js');
-        await revokeSc500AccessForUser(client, { userCode, anonymize: true });
+        await client.query(`SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = true;
+        const regCheck = await client.query(`SELECT to_regclass('public.sc500_enrollments') IS NOT NULL AS exists`);
+        if (regCheck.rows?.[0]?.exists === true) {
+          const { revokeSc500AccessForUser } = await import('./sc500_access_service.js');
+          const sc500Res = await revokeSc500AccessForUser(client, { userCode, anonymize: true });
+          sc500Sites = Array.isArray(sc500Res?.sites) ? sc500Res.sites : [];
+        }
+        await client.query(`RELEASE SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = false;
       }
     } catch (error) {
+      if (sc500SpActive) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${sc500Sp}`).catch(() => {});
+        await client.query(`RELEASE SAVEPOINT ${sc500Sp}`).catch(() => {});
+      }
       console.error('[account_deletion] SC500D anonimlestirme/iptal basarisiz:', error?.code || error?.name || 'error');
     }
     await client.query(
@@ -922,7 +937,7 @@ async function runAttempt(userCode) {
         previousEmail: user.email,
         previousName: user.full_name,
         previousLoginName: user.login_name,
-        siteCodes: after.siteCodes,
+        siteCodes: [...new Set([...after.siteCodes, ...sc500Sites])],
         deviceIds: scope.deviceIds,
         summary,
       },

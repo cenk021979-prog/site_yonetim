@@ -34,8 +34,8 @@ inline constexpr uint32_t MQTT_TLS_TIMEOUT_S = 5;
 inline constexpr uint32_t MQTT_TLS_HANDSHAKE_TIMEOUT_S = 10;
 inline constexpr uint16_t MQTT_SOCKET_TIMEOUT_S = 5;
 // Broker, sessiz kalan istemciyi MQTT standardina gore en gec keepalive'in ~1,5 kati surede LWT ile dusurur.
-// 5 sn: guc kesintisini hizli algilar; binlerce cihazda gereksiz uygulama heartbeat trafigi olusturmaz.
-inline constexpr uint16_t MQTT_KEEPALIVE_S = 5;
+// 15 sn: manifest TLS el sikismasinda gereksiz LWT kopmalarini onler.
+inline constexpr uint16_t MQTT_KEEPALIVE_S = 15;
 inline constexpr unsigned long MQTT_CANLI_DURUM_ARALIGI_MS = 60UL * 1000UL;
 inline constexpr unsigned long MQTT_RECONNECT_MIN_MS = 2000;
 inline constexpr unsigned long MQTT_RECONNECT_MAX_MS = 60000;
@@ -169,6 +169,13 @@ inline void mqttPublishOtaEvent(const char* eventName, const char* detail) {
   }
   mqttPublishEvent(eventName, detail);
   mqttPublishState(gDoorLocked);
+  if (eventName != nullptr && strcmp(eventName, "ota_success") == 0) {
+    for (int i = 0; i < 6; i += 1) {
+      client.loop();
+      delay(50);
+    }
+    client.disconnect();
+  }
 }
 
 inline bool mqttBagliMi() {
@@ -360,8 +367,8 @@ inline void mqttCallback(char* topic, byte* payload, unsigned int length) {
     // Is kimligi (ota_job_id; metin/pozitif tamsayi, <=40 karakter) RAM'de saklanir ve OTA olaylarina (ota_*) yansitilir; yok/gecersizse
     // onceki kimlik temizlenir. Sunucu olay JSON'unda ota_job_id'yi bekler (mqtt_bridge.js recordOtaJobDeviceEvent).
     otaIsKimligiAyarla(doc["ota_job_id"]);
-    // Uygulama ve panelden gelen OTA kontrol komutu hemen calissin (dagit: true ozellikle istenmedikce aninda gunceller)
-    const bool dagit = (doc["dagit"] | false);
+    // Uygulama ve panelden gelen tekil komut hemen calissin; toplu is (ota_job_id) verilip dagit belirtilmemisse jitter uygula
+    const bool dagit = doc["dagit"].isNull() ? !doc["ota_job_id"].isNull() : doc["dagit"].as<bool>();
     otaTalepEt("mqtt", dagit);
     mqttPublishEvent("ota_check_requested");
   } else if (action == "local_control_config") {

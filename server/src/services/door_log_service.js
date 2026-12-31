@@ -405,10 +405,10 @@ export const RECONCILE_LOCAL_OPEN_SQL = `
       AND a.door_id = $2::bigint
       AND a.user_code IS NOT NULL
       AND a.device_uid IS NULL
-      AND a.trigger_type = '${LOCAL_OPEN_APP_TRIGGER}'
+      AND a.trigger_type IN ('${LOCAL_OPEN_APP_TRIGGER}', 'sc500_nfc_tap_local')
       AND a.opened_at BETWEEN $3::timestamptz - ${LOCAL_OPEN_DEDUPE_WINDOW_SEC} * interval '1 second'
                           AND $3::timestamptz + ${LOCAL_OPEN_DEDUPE_WINDOW_SEC} * interval '1 second'
-      AND d.user_code IS NULL
+      AND (d.user_code IS NULL OR d.user_code = a.user_code)
       AND d.device_uid IS NOT NULL
       AND d.trigger_type IN (${LOCAL_TRIGGER_SQL_LIST})
       AND d.opened_at BETWEEN $3::timestamptz - ${LOCAL_OPEN_DEDUPE_WINDOW_SEC} * interval '1 second'
@@ -420,14 +420,14 @@ export const RECONCILE_LOCAL_OPEN_SQL = `
   ),
   merged AS (
     UPDATE door_access_logs d
-    SET user_code = a.user_code,
-        user_name = a.user_name,
-        user_role = a.user_role,
-        apartment_label = a.apartment_label
+    SET user_code = COALESCE(d.user_code, a.user_code),
+        user_name = COALESCE(NULLIF(BTRIM(d.user_name), ''), a.user_name),
+        user_role = COALESCE(d.user_role, a.user_role),
+        apartment_label = COALESCE(d.apartment_label, a.apartment_label)
     FROM candidate c, door_access_logs a
     WHERE d.id = c.dev_id
       AND a.id = c.app_id
-      AND d.user_code IS NULL
+      AND (d.user_code IS NULL OR d.user_code = a.user_code)
     RETURNING d.id
   )
   DELETE FROM door_access_logs a

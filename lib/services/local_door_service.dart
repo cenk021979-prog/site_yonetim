@@ -174,19 +174,32 @@ class LocalDoorService {
   final List<RawDatagramSocket> _beaconListenerSockets = [];
   int _wifiBindRefCount = 0;
   bool _wifiBindHeld = false;
+  Future<bool>? _wifiBindFuture;
 
   Future<T> _withWifiBound<T>(Future<T> Function() action) async {
-    if (_wifiBindRefCount == 0) {
-      _wifiBindHeld = await NativeWifiHelper.bindToWifiNetwork();
-    }
+    final isFirst = _wifiBindRefCount == 0;
     _wifiBindRefCount += 1;
     try {
+      if (isFirst) {
+        final future = NativeWifiHelper.bindToWifiNetwork();
+        _wifiBindFuture = future;
+        final bound = await future;
+        if (identical(_wifiBindFuture, future)) {
+          _wifiBindHeld = bound;
+        }
+      } else if (_wifiBindFuture != null) {
+        await _wifiBindFuture;
+      }
       return await action();
     } finally {
       _wifiBindRefCount -= 1;
-      if (_wifiBindRefCount == 0 && _wifiBindHeld) {
+      if (_wifiBindRefCount == 0) {
+        final held = _wifiBindHeld;
         _wifiBindHeld = false;
-        await NativeWifiHelper.unbindNetwork();
+        _wifiBindFuture = null;
+        if (held) {
+          await NativeWifiHelper.unbindNetwork();
+        }
       }
     }
   }
@@ -990,7 +1003,9 @@ class LocalDoorService {
     // Yanıtı bu isteğe bağlamak için tek kullanımlık nonce (cihaz yankılar).
     final nonce = _generateNonce();
     final cached = getCachedDevice(targetUid);
-    final useV3 = (cached?.supportsV3 ?? false) && access.hasV3Credentials;
+    final useV3 =
+        (cached != null ? cached.supportsV3 : access.proto == 3) &&
+            access.hasV3Credentials;
     if (!useV3 && !access.hasToken) {
       return _UdpOpenOutcome.noReply;
     }

@@ -310,9 +310,18 @@ export async function deviceIdsForSite(siteCode) {
   return result.rows.map((row) => Number(row.id));
 }
 
-export async function rotateLocalControlTokensForSite(siteCode, reason) {
+export async function rotateLocalControlTokensForSite(siteCode, reason, { includeSc500 = true } = {}) {
   const deviceIds = await deviceIdsForSite(siteCode);
-  return rotateLocalControlTokensForDeviceIds(deviceIds, reason);
+  const rotated = await rotateLocalControlTokensForDeviceIds(deviceIds, reason);
+  if (includeSc500) {
+    try {
+      const { rotateSc500TokensForSite } = await import('../modules/sc500_access_service.js');
+      await rotateSc500TokensForSite({ siteCode: Number(siteCode), reason });
+    } catch (error) {
+      console.error('[device_service] SC500D site token döndürme başarısız:', reason, error?.code || error?.name || 'error');
+    }
+  }
+  return rotated;
 }
 
 export async function affectedSiteCodesForUser(userCode) {
@@ -365,7 +374,18 @@ export async function rotateLocalControlTokensForUserAccess(userCode, reason) {
   for (const siteCode of siteCodes) {
     deviceIds.push(...await deviceIdsForSite(siteCode));
   }
-  return rotateLocalControlTokensForDeviceIds(deviceIds, reason);
+  const rotated = await rotateLocalControlTokensForDeviceIds(deviceIds, reason);
+  if (siteCodes.length > 0) {
+    try {
+      const { rotateSc500TokensForSite } = await import('../modules/sc500_access_service.js');
+      for (const sc of siteCodes) {
+        await rotateSc500TokensForSite({ siteCode: Number(sc), reason });
+      }
+    } catch (error) {
+      console.error('[device_service] SC500D kullanici token dondurme basarisiz:', reason, error?.code || error?.name || 'error');
+    }
+  }
+  return rotated;
 }
 
 export async function listCompanyDevices({ page, pageSize }) {

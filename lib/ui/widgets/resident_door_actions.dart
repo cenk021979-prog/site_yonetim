@@ -62,6 +62,42 @@ abstract final class ResidentDoorActions {
     );
   }
 
+  /// Çevrimdışı durumda kapı kaydı yüklenemese bile önbellekteki ilk geçerli SC500D QR ekranını açar.
+  static Future<void> showAnyCachedSc500OfflineQr(
+    BuildContext context, {
+    required AuthService authService,
+  }) async {
+    final creds = await authService.loadCachedSc500Credentials();
+    if (!context.mounted) return;
+    final now = DateTime.now();
+    final cred = creds.where((c) => c.isValidAt(now)).firstOrNull ?? creds.firstOrNull;
+    if (cred == null) {
+      AppSnack.show(
+        context,
+        'Kayıtlı SC500D çevrimdışı QR anahtarı bulunamadı.',
+        kind: AppSnackKind.error,
+        duration: const Duration(seconds: 3),
+      );
+      return;
+    }
+    final firstDoor = cred.doors.firstOrNull;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => Sc500QrView(
+          credential: cred,
+          doorName: firstDoor?.doorName ?? cred.siteName,
+          onRefresh: firstDoor != null
+              ? () => authService.getSc500CredentialForDoor(
+                    cred.siteCode,
+                    firstDoor.doorId,
+                    refresh: true,
+                  )
+              : null,
+        ),
+      ),
+    );
+  }
+
   /// Cihaz çevrimdışıyken kısa uyarı.
   static void showOfflineWarning(BuildContext context, DoorRecord? door) {
     AppSnack.show(

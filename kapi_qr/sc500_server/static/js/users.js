@@ -37,7 +37,8 @@ export function initUsersView(refreshFn) {
       ev.stopPropagation();
       const eid = Number(delBtn.dataset.delUser);
       openConfirm(`Kullanıcı #${eid} Silinsin mi?`, "Kayıt yerel veritabanından ve bağlı SC500D cihazlarından kaldırılacaktır.", async () => {
-        await api(`/api/users?enrollid=${eid}`, "DELETE");
+        const res = await api(`/api/users?enrollid=${eid}`, "DELETE");
+        if (!res.ok) return toast("Hata: " + (res.error || "Silinemedi"), "err");
         toast(`Kullanıcı #${eid} silindi`, "ok");
         refreshFn();
       });

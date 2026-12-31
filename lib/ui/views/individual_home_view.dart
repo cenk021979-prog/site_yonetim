@@ -36,6 +36,7 @@ import 'package:site_kapi_kontrol/ui/widgets/claim_device_dialog.dart';
 import 'package:site_kapi_kontrol/ui/widgets/dynamic_qr_pass_modal.dart';
 import 'package:site_kapi_kontrol/ui/widgets/individual_apartment_card.dart';
 import 'package:site_kapi_kontrol/ui/widgets/individual_door_card.dart';
+import 'package:site_kapi_kontrol/ui/widgets/resident_door_actions.dart';
 import 'package:site_kapi_kontrol/ui/widgets/join_request_card.dart';
 import 'package:site_kapi_kontrol/ui/widgets/resident_welcome_hero.dart';
 import 'package:site_kapi_kontrol/ui/widgets/setup_option_card.dart';
@@ -178,12 +179,12 @@ class IndividualHomeViewState extends State<IndividualHomeView>
   /// null döner (kararı sunucu verir; cihaz bu arada bağlandıysa kullanıcı elle yenilemek zorunda kalmaz).
   Future<DoorRecord?> _requireOnlineDoor(DoorRecord door) async {
     var current = door;
-    if (current.assignedDeviceIsOnline != true) {
+    if (current.assignedDeviceIsOnline != true && !current.sc500Online) {
       await _loadDoors();
       if (!mounted) return null;
       current = _myDoors.firstWhere((d) => d.id == door.id, orElse: () => door);
     }
-    if (current.assignedDeviceIsOnline != true) {
+    if (current.assignedDeviceIsOnline != true && !current.sc500Online) {
       _showOfflineDoorWarning(current);
       return null;
     }
@@ -846,7 +847,7 @@ class IndividualHomeViewState extends State<IndividualHomeView>
                   apartmentCount: displayedApartments.length,
                   doorCount: displayedDoors.length,
                   onlineDoorCount: displayedDoors
-                      .where((door) => door.assignedDeviceIsOnline == true)
+                      .where((door) => door.assignedDeviceIsOnline == true || door.sc500Online)
                       .length,
                   pendingRequestCount: _myRequests
                       .where((request) => request.isPending)
@@ -919,6 +920,13 @@ class IndividualHomeViewState extends State<IndividualHomeView>
                   onScanScreenQr: () => _handleScanScreenQr(door),
                   onShowQr: () => _openQrModal(door),
                   onGuestPass: () => _openGuestPassDialog(door),
+                  onSc500OfflineQr: door.hasSc500Device
+                      ? () => ResidentDoorActions.showSc500OfflineQr(
+                            context,
+                            door: door,
+                            authService: widget.authService,
+                          )
+                      : null,
                 ),
               ),
           ],

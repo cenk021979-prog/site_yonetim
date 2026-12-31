@@ -3,7 +3,7 @@ import os
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
-from dpapi_store import DPAPI_PREFIX, is_dpapi_supported, protect_secret, unprotect_secret
+from dpapi_store import DPAPI_LM_PREFIX, DPAPI_PREFIX, is_dpapi_supported, protect_secret, unprotect_secret
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -75,8 +75,10 @@ class BridgeConfig:
 def _serialize_config_for_disk(cfg: BridgeConfig) -> dict:
     data = asdict(cfg)
     raw_tok = str(data.get("api_token") or "")
-    if raw_tok and raw_tok not in _PLACEHOLDER_TOKENS and not raw_tok.startswith(DPAPI_PREFIX):
-        data["api_token"] = protect_secret(raw_tok)
+    if raw_tok and raw_tok not in _PLACEHOLDER_TOKENS and not raw_tok.startswith(DPAPI_LM_PREFIX):
+        if raw_tok.startswith(DPAPI_PREFIX):
+            raw_tok = unprotect_secret(raw_tok)
+        data["api_token"] = protect_secret(raw_tok, machine_scope=True)
     return data
 
 
@@ -89,8 +91,13 @@ def load_config(path: Path = CONFIG_PATH) -> BridgeConfig:
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
         disk_token = str(raw.get("api_token") or "")
-        if disk_token.startswith(DPAPI_PREFIX):
+        if disk_token.startswith(DPAPI_LM_PREFIX):
             cfg.api_token = unprotect_secret(disk_token)
+        elif disk_token.startswith(DPAPI_PREFIX):
+            cfg.api_token = unprotect_secret(disk_token)
+            if is_dpapi_supported():
+                # Auto-migrate legacy CurrentUser DPAPI blob to LocalMachine scope.
+                should_migrate_dpapi = True
         elif disk_token and disk_token not in _PLACEHOLDER_TOKENS and is_dpapi_supported():
             # Automatically migrate plaintext api_token on disk to DPAPI protection.
             should_migrate_dpapi = True

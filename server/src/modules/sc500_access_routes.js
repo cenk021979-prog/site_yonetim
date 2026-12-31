@@ -80,13 +80,13 @@ function assertBodySize(req, limitBytes) {
   if (size > limitBytes) throw bodyTooLarge();
 }
 
-function bridgeHandler({ context, fallback }, run) {
+function bridgeHandler({ context, fallback, allowDisabledModule = false }, run) {
   return [
     bridgeLimiter,
     async (req, res) => {
       try {
         assertBodySize(req, MAX_BRIDGE_BODY_BYTES);
-        const bridge = await authenticateBridge(bridgeKeyFromHeaders(req.headers));
+        const bridge = await authenticateBridge(bridgeKeyFromHeaders(req.headers), undefined, { allowDisabledModule });
         res.set('Cache-Control', 'no-store');
         const payload = await run({ req, res, bridge });
         if (!res.headersSent) {
@@ -137,7 +137,7 @@ sc500AccessRouter.post(
 
 sc500AccessRouter.get(
   `${BRIDGE_BASE}/credentials/sync`,
-  ...bridgeHandler({ context: 'sc500_bridge_sync', fallback: 'Yetki listesi alınamadı.' }, ({ req, bridge }) =>
+  ...bridgeHandler({ context: 'sc500_bridge_sync', fallback: 'Yetki listesi alınamadı.', allowDisabledModule: true }, ({ req, bridge }) =>
     syncBridgeCredentials(bridge, req.query)),
 );
 
@@ -148,7 +148,7 @@ sc500AccessRouter.get(
     const onClose = () => {
       if (!res.writableEnded) abortController.abort();
     };
-    req.on('close', onClose);
+    res.on('close', onClose);
     try {
       const timeoutSec = req.query.timeout !== undefined ? Number(req.query.timeout) : DEFAULT_COMMAND_WAIT_SEC;
       const commands = await waitForBridgeCommands(bridge.id, {
@@ -162,7 +162,7 @@ sc500AccessRouter.get(
         commands,
       };
     } finally {
-      req.removeListener('close', onClose);
+      res.removeListener('close', onClose);
     }
   }),
 );

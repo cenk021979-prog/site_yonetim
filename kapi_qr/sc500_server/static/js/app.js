@@ -78,6 +78,18 @@ async function refreshAll(manual = false) {
   navBadge.style.display = appState.unsynced_count > 0 ? "inline-block" : "none";
   navBadge.textContent = appState.unsynced_count;
 
+  const warnEl = document.getElementById("securityWarningsBanner");
+  if (warnEl) {
+    const warns = Array.isArray(appState.security_warnings) ? appState.security_warnings : [];
+    if (warns.length > 0) {
+      warnEl.style.display = "block";
+      warnEl.innerHTML = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join("");
+    } else {
+      warnEl.style.display = "none";
+      warnEl.innerHTML = "";
+    }
+  }
+
   renderOverview(appState);
   renderUsers(appState);
   renderQrTable(appState);
@@ -117,7 +129,19 @@ function wireEvents() {
     resetDevInfoCache();
     resetLockCache();
     loadCapacity();
-    renderOverview(appState);
+    const warnEl = document.getElementById("securityWarningsBanner");
+  if (warnEl) {
+    const warns = Array.isArray(appState.security_warnings) ? appState.security_warnings : [];
+    if (warns.length > 0) {
+      warnEl.style.display = "block";
+      warnEl.innerHTML = warns.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join("");
+    } else {
+      warnEl.style.display = "none";
+      warnEl.innerHTML = "";
+    }
+  }
+
+  renderOverview(appState);
   });
 
   document.getElementById("btnTopOpenDoor").addEventListener("click", () => openDoor(getSn(), 1, refreshAll));

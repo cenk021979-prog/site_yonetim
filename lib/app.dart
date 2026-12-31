@@ -164,7 +164,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       _deepLinkService.clearPending();
       _doorPanelRequests.clear();
       _localDoorService.clearCache();
-      unawaited(_authService.clearSc500OfflineCache());
     }
 
     if (loggedOut) {

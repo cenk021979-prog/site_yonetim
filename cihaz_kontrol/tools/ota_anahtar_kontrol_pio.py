@@ -52,11 +52,55 @@ def anahtar_baytlari(metin):
 
 
 def kontrol():
-    pass
+    zorunlu = os.environ.get("SKP_OTA_ANAHTAR_ZORUNLU") == "1"
+    yol = baslik_yolu()
+    try:
+        with open(yol, "r", encoding="utf-8") as f:
+            metin = f.read()
+    except OSError as exc:
+        print(f"[OTA-IMZA UYARI] {yol} okunamadi: {exc}")
+        if zorunlu:
+            derlemeyi_durdur()
+        return
+
+    baytlar = anahtar_baytlari(metin)
+    if baytlar is None:
+        print(f"[OTA-IMZA UYARI] {yol} icinde gecerli OTA_IMZA_GENEL_ANAHTAR[32] bulunamadi.")
+        if zorunlu:
+            derlemeyi_durdur()
+        return
+
+    if baytlar == YER_TUTUCU:
+        print("=" * 72)
+        print("[OTA-IMZA UYARI] include/ota_public_key.h HALA YER TUTUCU!")
+        print("Bu derleme OTA ile kurulamaz (fail-closed). Yayin oncesi:")
+        print("  node cihaz_kontrol/tools/ota_anahtar.mjs yaz <genel_anahtar>")
+        print("=" * 72)
+        if zorunlu:
+            print("[OTA-IMZA HATA] SKP_OTA_ANAHTAR_ZORUNLU=1 -> derleme durduruldu.")
+            derlemeyi_durdur()
 
 
 def post_bin_kontrol(target, source, env):  # noqa: ARG001
-    pass
+    zorunlu = os.environ.get("SKP_OTA_ANAHTAR_ZORUNLU") == "1"
+    if not target:
+        return
+    bin_yolu = str(target[0])
+    if not os.path.isfile(bin_yolu):
+        return
+    try:
+        with open(bin_yolu, "rb") as f:
+            veri = f.read()
+    except OSError as exc:
+        print(f"[OTA-IMZA UYARI] Ikili okunamadi ({bin_yolu}): {exc}")
+        if zorunlu:
+            derlemeyi_durdur()
+        return
+    if YER_TUTUCU in veri:
+        print(f"[OTA-IMZA UYARI] {bin_yolu} icinde YER TUTUCU anahtar bulundu!")
+        if zorunlu:
+            print("[OTA-IMZA HATA] SKP_OTA_ANAHTAR_ZORUNLU=1 -> yayin ikilisi reddedildi.")
+            derlemeyi_durdur()
 
 
 kontrol()

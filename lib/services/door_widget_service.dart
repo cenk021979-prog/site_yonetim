@@ -461,19 +461,20 @@ Future<void> _cycleDoor({required int step}) async {
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         final devStatus = data['device_status'] as Map<String, dynamic>?;
-        final mqttConn = devStatus?['mqtt_connected'] as bool? ?? false;
+        final isOnline = (devStatus?['mqtt_connected'] as bool? ?? false) ||
+            (devStatus?['hw'] == 'sc500d' && devStatus?['online'] == true);
 
         // Kullanıcı bu sırada başka kapıya geçtiyse eski kapının durumunu yazma.
         final activeNow = await HomeWidget.getWidgetData<int>('door_id');
-        if (activeNow == doorId && mqttConn != cachedOnline) {
-          await HomeWidget.saveWidgetData<bool>('is_online', mqttConn);
+        if (activeNow == doorId && isOnline != cachedOnline) {
+          await HomeWidget.saveWidgetData<bool>('is_online', isOnline);
           await HomeWidget.saveWidgetData<bool>(
             'door_${newIndex}_is_online',
-            mqttConn,
+            isOnline,
           );
           await HomeWidget.saveWidgetData<String>(
             'door_status',
-            _restingStatus(mqttConn),
+            _restingStatus(isOnline),
           );
           await _refreshWidget();
         }
@@ -553,7 +554,7 @@ class DoorWidgetService {
       for (int i = 0; i < doors.length; i++) {
         final d = doors[i];
         final canQr = d.canOpenQr || d.hasPhysicalQrScanner || d.assignedDeviceQrReaderEnabled;
-        final doorOnline = d.assignedDeviceIsOnline ?? false;
+        final doorOnline = (d.assignedDeviceIsOnline ?? false) || d.sc500Online;
         await HomeWidget.saveWidgetData<int>('door_${i}_id', d.id);
         await HomeWidget.saveWidgetData<String>('door_${i}_name', d.doorName);
         await HomeWidget.saveWidgetData<String>(
@@ -574,7 +575,7 @@ class DoorWidgetService {
               activeDoor.id == selectedDoor.id &&
               isSelectedDoorOnline != null)
           ? isSelectedDoorOnline
-          : (activeDoor.assignedDeviceIsOnline ?? false);
+          : ((activeDoor.assignedDeviceIsOnline ?? false) || activeDoor.sc500Online);
       final activeCanQr = activeDoor.canOpenQr ||
           activeDoor.hasPhysicalQrScanner ||
           activeDoor.assignedDeviceQrReaderEnabled;

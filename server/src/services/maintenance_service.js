@@ -113,11 +113,11 @@ export async function runDatabaseCleanup(db = pool) {
 
     // 5b. SC500D köprü olayları (30 gün) ve tamamlanmış/süresi dolmuş komutlar (7 gün)
     try {
-      await db.query(`DELETE FROM sc500_bridge_events WHERE created_at < NOW() - INTERVAL '30 days'`);
+      await db.query(`DELETE FROM sc500_bridge_events WHERE received_at < NOW() - INTERVAL '30 days'`);
       await db.query(`
         DELETE FROM sc500_bridge_commands
-        WHERE created_at < NOW() - INTERVAL '7 days'
-          AND status IN ('done', 'failed', 'expired')
+        WHERE (created_at < NOW() - INTERVAL '7 days' AND status IN ('done', 'failed', 'expired'))
+           OR expires_at < NOW() - INTERVAL '7 days'
       `);
     } catch (error) {
       console.error('[Maintenance Cleanup] sc500 temizligi atlandi:', error?.code || 'hata');

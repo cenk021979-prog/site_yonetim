@@ -4,7 +4,11 @@ let lastSignedQr = "";
 
 export function initQrView(refreshFn) {
   document.getElementById("allowAllQr").addEventListener("change", async (ev) => {
-    await api("/api/settings", "POST", { allow_all_qr: ev.target.checked });
+    const res = await api("/api/settings", "POST", { allow_all_qr: ev.target.checked });
+    if (!res.ok) {
+      ev.target.checked = !ev.target.checked;
+      return toast("Hata: " + (res.error || "İşlem engellendi"), "err");
+    }
     toast("QR Test Modu güncellendi", "ok");
   });
 
@@ -46,13 +50,14 @@ export function initQrView(refreshFn) {
   document.getElementById("btnAddQr").addEventListener("click", async () => {
     const code = document.getElementById("qrCode").value.trim();
     if (!code) return toast("QR metni girin", "err");
-    await api("/api/qrcodes", "POST", {
+    const res = await api("/api/qrcodes", "POST", {
       code,
       username: document.getElementById("qrUser").value.trim() || "Misafir",
       message: document.getElementById("qrMsg").value.trim() || "Hosgeldiniz",
       max_uses: parseInt(document.getElementById("qrMax").value, 10) || 0,
       enrollid: 1,
     });
+    if (!res.ok) return toast("Hata: " + (res.error || "Kaydedilemedi"), "err");
     document.getElementById("qrCode").value = "";
     toast("Statik QR kaydedildi", "ok");
     refreshFn();
@@ -68,7 +73,8 @@ export function initQrView(refreshFn) {
     }
     const delBtn = ev.target.closest("[data-del-qr]");
     if (delBtn) {
-      await api(`/api/qrcodes?code=${encodeURIComponent(delBtn.dataset.delQr)}`, "DELETE");
+      const res = await api(`/api/qrcodes?code=${encodeURIComponent(delBtn.dataset.delQr)}`, "DELETE");
+      if (!res.ok) return toast("Hata: " + (res.error || "Silinemedi"), "err");
       toast("QR silindi", "ok");
       refreshFn();
     }

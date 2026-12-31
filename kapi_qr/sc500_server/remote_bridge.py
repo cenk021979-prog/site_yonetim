@@ -325,160 +325,176 @@ class RemoteCloudBridge:
         sync_ep = self.cfg.remote_sync_endpoint or self.cfg.remote_users_endpoint
         total_changed = 0
 
-        for _page in range(20):
-            cursor = self.storage.get_setting("last_remote_user_cursor", "0") or "0"
-            endpoint = f"{sync_ep}?since={cursor}"
-            resp = await asyncio.to_thread(self._http_request, "GET", endpoint, None, 20)
-            if not isinstance(resp, dict) or resp.get("ok") is False:
-                raise RuntimeError(f"credentials/sync basarisiz: {resp}")
+        try:
+            for _page in range(20):
+                cursor = self.storage.get_setting("last_remote_user_cursor", "0") or "0"
+                endpoint = f"{sync_ep}?since={cursor}"
+                resp = await asyncio.to_thread(self._http_request, "GET", endpoint, None, 20)
+                if not isinstance(resp, dict) or resp.get("ok") is False:
+                    raise RuntimeError(f"credentials/sync basarisiz: {resp}")
 
-            # Build active & revoked card lookup from single-source access_cards (HEX -> SC500D card_no)
-            cards_payload = resp.get("cards")
-            card_by_enrollid: dict[int, str] = {}
-            inactive_card_enrollids: set[int] = set()
-            for c in cards_payload or []:
-                eid = c.get("enrollid")
-                if not eid:
-                    continue
-                eid_int = int(eid)
-                if c.get("active") is not True:
-                    inactive_card_enrollids.add(eid_int)
-                    continue
-                hex_uid = c.get("card_uid")
-                if not hex_uid:
-                    continue
-                try:
-                    card_by_enrollid[eid_int] = hex_uid_to_sc500_card_no(str(hex_uid), mode=self.cfg.card_uid_format)
-                except ValueError as err:
-                    self.sc500.log_console("REMOTE", "CARD", f"Kart formati donusturulemedi (enrollid={eid}): {err}")
-            revoked_only_enrollids = inactive_card_enrollids - set(card_by_enrollid.keys())
+                if resp.get("module_disabled") is True:
+                    for existing_u in self.storage.list_users(include_deleted=False):
+                        self.storage.mark_user_deleted(int(existing_u["enrollid"]))
+                        total_changed += 1
+                    for dev in self.storage.list_devices():
+                        if str(dev.get("local_control_token") or "").strip():
+                            self.storage.update_device_bridge_binding(
+                                sn=dev["sn"],
+                                local_uid=str(dev.get("local_uid") or ""),
+                                local_control_token="",
+                                door_id=dev.get("door_id"),
+                            )
+                    self.storage.set_revoked_user_codes([])
+                    break
 
-            enrollments = resp.get("enrollments")
-            if enrollments is None:
-                enrollments = resp.get("users", []) or []
-
-            for u in enrollments:
-                eid = int(u["enrollid"])
-                if u.get("deleted") or u.get("enabled") is False:
-                    self.storage.mark_user_deleted(eid)
-                else:
-                    existing = self.storage.get_user_by_id(eid) or {}
-                    default_card = "" if eid in revoked_only_enrollids else str(u.get("card_no", ""))
-                    card_no = card_by_enrollid.get(eid, default_card)
-                    self.storage.upsert_user(
-                        enrollid=eid,
-                        name=str(u.get("name", "")),
-                        card_no=card_no,
-                        pin=str(u.get("pin", "")),
-                        admin=int(u.get("admin", 0)),
-                        valid_from=_utc_iso_to_local_str(u.get("valid_from"), "2020-01-01 00:00:00"),
-                        valid_to=_utc_iso_to_local_str(u.get("valid_to"), "2099-12-31 23:59:59"),
-                        enabled=1 if u.get("enabled", True) else 0,
-                        totp_secret=str(u["totp_secret"]) if u.get("totp_secret") is not None else None,
-                        user_code=int(u["user_code"]) if u.get("user_code") is not None else None,
-                        person_id=int(u["person_id"]) if u.get("person_id") is not None else None,
-                        max_uses=int(u["max_uses"]) if u.get("max_uses") is not None else 0,
-                        weekzone=int(existing.get("weekzone", 1) or 1),
-                        apartment=str(existing.get("apartment", "") or ""),
-                        phone=str(existing.get("phone", "") or ""),
-                        plate_no=str(existing.get("plate_no", "") or ""),
-                        role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
-                        notes=str(existing.get("notes", "") or ""),
-                        qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
-                    )
-                total_changed += 1
-
-            # Apply active cards for existing users even when enrollments list is empty (card-only change)
-            for eid, card_no in card_by_enrollid.items():
-                existing = self.storage.get_user_by_id(eid)
-                if existing and not existing.get("deleted") and existing.get("card_no") != card_no:
-                    self.storage.upsert_user(
-                        enrollid=eid,
-                        name=existing.get("name", ""),
-                        card_no=card_no,
-                        pin=existing.get("pin", ""),
-                        admin=int(existing.get("admin", 0)),
-                        valid_from=existing.get("valid_from", "2020-01-01 00:00:00"),
-                        valid_to=existing.get("valid_to", "2099-12-31 23:59:59"),
-                        enabled=int(existing.get("enabled", 1)),
-                        weekzone=int(existing.get("weekzone", 1) or 1),
-                        apartment=str(existing.get("apartment", "") or ""),
-                        phone=str(existing.get("phone", "") or ""),
-                        plate_no=str(existing.get("plate_no", "") or ""),
-                        role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
-                        notes=str(existing.get("notes", "") or ""),
-                        qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
-                    )
-                    total_changed += 1
-
-            # Clear revoked cards from SQLite so SC500D receives deleteuser(backupnum=11)
-            for eid in revoked_only_enrollids:
-                existing = self.storage.get_user_by_id(eid)
-                if existing and not existing.get("deleted") and str(existing.get("card_no") or "").strip():
-                    self.storage.upsert_user(
-                        enrollid=eid,
-                        name=existing.get("name", ""),
-                        card_no="",
-                        pin=existing.get("pin", ""),
-                        admin=int(existing.get("admin", 0)),
-                        valid_from=existing.get("valid_from", "2020-01-01 00:00:00"),
-                        valid_to=existing.get("valid_to", "2099-12-31 23:59:59"),
-                        enabled=int(existing.get("enabled", 1)),
-                        weekzone=int(existing.get("weekzone", 1) or 1),
-                        apartment=str(existing.get("apartment", "") or ""),
-                        phone=str(existing.get("phone", "") or ""),
-                        plate_no=str(existing.get("plate_no", "") or ""),
-                        role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
-                        notes=str(existing.get("notes", "") or ""),
-                        qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
-                    )
-                    total_changed += 1
-
-            if isinstance(resp.get("devices"), list):
-                active_sns: set[str] = set()
-                for d in resp.get("devices") or []:
-                    sn = str(d.get("device_sn") or "").strip()
-                    if not sn:
+                # Build active & revoked card lookup from single-source access_cards (HEX -> SC500D card_no)
+                cards_payload = resp.get("cards")
+                card_by_enrollid: dict[int, str] = {}
+                inactive_card_enrollids: set[int] = set()
+                for c in cards_payload or []:
+                    eid = c.get("enrollid")
+                    if not eid:
                         continue
-                    if d.get("is_active") is False:
-                        self.storage.update_device_bridge_binding(
-                            sn=sn,
-                            local_uid=str(d.get("local_uid") or ""),
-                            local_control_token="",
-                            door_id=int(d["door_id"]) if d.get("door_id") is not None else None,
-                        )
+                    eid_int = int(eid)
+                    if c.get("active") is not True:
+                        inactive_card_enrollids.add(eid_int)
+                        continue
+                    hex_uid = c.get("card_uid")
+                    if not hex_uid:
+                        continue
+                    try:
+                        card_by_enrollid[eid_int] = hex_uid_to_sc500_card_no(str(hex_uid), mode=self.cfg.card_uid_format)
+                    except ValueError as err:
+                        self.sc500.log_console("REMOTE", "CARD", f"Kart formati donusturulemedi (enrollid={eid}): {err}")
+                revoked_only_enrollids = inactive_card_enrollids - set(card_by_enrollid.keys())
+
+                enrollments = resp.get("enrollments")
+                if enrollments is None:
+                    enrollments = resp.get("users", []) or []
+
+                for u in enrollments:
+                    eid = int(u["enrollid"])
+                    if u.get("deleted") or u.get("enabled") is False:
+                        self.storage.mark_user_deleted(eid)
                     else:
-                        active_sns.add(sn)
-                        self.storage.update_device_bridge_binding(
-                            sn=sn,
-                            local_uid=str(d.get("local_uid") or ""),
-                            local_control_token=str(d.get("local_control_token") or ""),
-                            door_id=int(d["door_id"]) if d.get("door_id") is not None else None,
+                        existing = self.storage.get_user_by_id(eid) or {}
+                        default_card = "" if eid in revoked_only_enrollids else str(u.get("card_no", ""))
+                        card_no = card_by_enrollid.get(eid, default_card)
+                        self.storage.upsert_user(
+                            enrollid=eid,
+                            name=str(u.get("name", "")),
+                            card_no=card_no,
+                            pin=str(u.get("pin", "")),
+                            admin=int(u.get("admin", 0)),
+                            valid_from=_utc_iso_to_local_str(u.get("valid_from"), "2020-01-01 00:00:00"),
+                            valid_to=_utc_iso_to_local_str(u.get("valid_to"), "2099-12-31 23:59:59"),
+                            enabled=1 if u.get("enabled", True) else 0,
+                            totp_secret=str(u["totp_secret"]) if u.get("totp_secret") is not None else None,
+                            user_code=int(u["user_code"]) if u.get("user_code") is not None else None,
+                            person_id=int(u["person_id"]) if u.get("person_id") is not None else None,
+                            max_uses=int(u["max_uses"]) if u.get("max_uses") is not None else 0,
+                            weekzone=int(existing.get("weekzone", 1) or 1),
+                            apartment=str(existing.get("apartment", "") or ""),
+                            phone=str(existing.get("phone", "") or ""),
+                            plate_no=str(existing.get("plate_no", "") or ""),
+                            role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
+                            notes=str(existing.get("notes", "") or ""),
+                            qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
                         )
-                for dev in self.storage.list_devices():
-                    if dev["sn"] not in active_sns and str(dev.get("local_control_token") or "").strip():
-                        self.storage.update_device_bridge_binding(
-                            sn=dev["sn"],
-                            local_uid=str(dev.get("local_uid") or ""),
-                            local_control_token="",
-                            door_id=dev.get("door_id"),
+                    total_changed += 1
+
+                # Apply active cards for existing users even when enrollments list is empty (card-only change)
+                for eid, card_no in card_by_enrollid.items():
+                    existing = self.storage.get_user_by_id(eid)
+                    if existing and not existing.get("deleted") and existing.get("card_no") != card_no:
+                        self.storage.upsert_user(
+                            enrollid=eid,
+                            name=existing.get("name", ""),
+                            card_no=card_no,
+                            pin=existing.get("pin", ""),
+                            admin=int(existing.get("admin", 0)),
+                            valid_from=existing.get("valid_from", "2020-01-01 00:00:00"),
+                            valid_to=existing.get("valid_to", "2099-12-31 23:59:59"),
+                            enabled=int(existing.get("enabled", 1)),
+                            weekzone=int(existing.get("weekzone", 1) or 1),
+                            apartment=str(existing.get("apartment", "") or ""),
+                            phone=str(existing.get("phone", "") or ""),
+                            plate_no=str(existing.get("plate_no", "") or ""),
+                            role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
+                            notes=str(existing.get("notes", "") or ""),
+                            qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
                         )
+                        total_changed += 1
 
-            if "revoked_users" in resp and isinstance(resp.get("revoked_users"), list):
-                self.storage.set_revoked_user_codes(resp["revoked_users"])
+                # Clear revoked cards from SQLite so SC500D receives deleteuser(backupnum=11)
+                for eid in revoked_only_enrollids:
+                    existing = self.storage.get_user_by_id(eid)
+                    if existing and not existing.get("deleted") and str(existing.get("card_no") or "").strip():
+                        self.storage.upsert_user(
+                            enrollid=eid,
+                            name=existing.get("name", ""),
+                            card_no="",
+                            pin=existing.get("pin", ""),
+                            admin=int(existing.get("admin", 0)),
+                            valid_from=existing.get("valid_from", "2020-01-01 00:00:00"),
+                            valid_to=existing.get("valid_to", "2099-12-31 23:59:59"),
+                            enabled=int(existing.get("enabled", 1)),
+                            weekzone=int(existing.get("weekzone", 1) or 1),
+                            apartment=str(existing.get("apartment", "") or ""),
+                            phone=str(existing.get("phone", "") or ""),
+                            plate_no=str(existing.get("plate_no", "") or ""),
+                            role_label=str(existing.get("role_label", "Sakin") or "Sakin"),
+                            notes=str(existing.get("notes", "") or ""),
+                            qr_enabled=int(existing.get("qr_enabled", 1) if existing.get("qr_enabled") is not None else 1),
+                        )
+                        total_changed += 1
 
-            new_cursor = str(resp.get("cursor")) if resp.get("cursor") is not None and str(resp.get("cursor")) != "" else cursor
-            if new_cursor != cursor:
-                self.storage.set_setting("last_remote_user_cursor", new_cursor)
+                if isinstance(resp.get("devices"), list):
+                    active_sns: set[str] = set()
+                    for d in resp.get("devices") or []:
+                        sn = str(d.get("device_sn") or "").strip()
+                        if not sn:
+                            continue
+                        if d.get("is_active") is False:
+                            self.storage.update_device_bridge_binding(
+                                sn=sn,
+                                local_uid=str(d.get("local_uid") or ""),
+                                local_control_token="",
+                                door_id=int(d["door_id"]) if d.get("door_id") is not None else None,
+                            )
+                        else:
+                            active_sns.add(sn)
+                            self.storage.update_device_bridge_binding(
+                                sn=sn,
+                                local_uid=str(d.get("local_uid") or ""),
+                                local_control_token=str(d.get("local_control_token") or ""),
+                                door_id=int(d["door_id"]) if d.get("door_id") is not None else None,
+                            )
+                    for dev in self.storage.list_devices():
+                        if dev["sn"] not in active_sns and str(dev.get("local_control_token") or "").strip():
+                            self.storage.update_device_bridge_binding(
+                                sn=dev["sn"],
+                                local_uid=str(dev.get("local_uid") or ""),
+                                local_control_token="",
+                                door_id=dev.get("door_id"),
+                            )
 
-            if resp.get("has_more") is not True or new_cursor == cursor:
-                break
+                if "revoked_users" in resp and isinstance(resp.get("revoked_users"), list):
+                    self.storage.set_revoked_user_codes(resp["revoked_users"])
 
-        self.status["last_user_pull"] = now_str()
-        self.status["last_error"] = ""
+                new_cursor = str(resp.get("cursor")) if resp.get("cursor") is not None and str(resp.get("cursor")) != "" else cursor
+                if new_cursor != cursor:
+                    self.storage.set_setting("last_remote_user_cursor", new_cursor)
 
-        if total_changed > 0:
-            await self.sc500.sync_all_connected_devices()
+                if resp.get("has_more") is not True or new_cursor == cursor:
+                    break
+
+            self.status["last_user_pull"] = now_str()
+            self.status["last_error"] = ""
+        finally:
+            if total_changed > 0:
+                await self.sc500.sync_all_connected_devices()
         return total_changed
 
     async def send_heartbeat_once(self) -> dict:

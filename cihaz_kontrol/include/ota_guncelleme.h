@@ -60,8 +60,8 @@ inline constexpr char OTA_PREF_LAST_VERSION[] = "last_version";
 inline constexpr char OTA_PREF_TRY_VERSION[] = "try_ver";
 inline constexpr char OTA_PREF_TRY_COUNT[] = "try_cnt";
 // OTA_KURULUM.txt: acilista Wi-Fi oturduktan ~90 sn + cihaz bazli (MAC) rastgele gecikme; sonra 24 saatte bir.
-inline constexpr unsigned long OTA_BOOT_CHECK_DELAY_MS = 5UL * 1000UL;
-inline constexpr unsigned long OTA_BOOT_JITTER_MS = 2UL * 1000UL;
+inline constexpr unsigned long OTA_BOOT_CHECK_DELAY_MS = 90UL * 1000UL;
+inline constexpr unsigned long OTA_BOOT_JITTER_MS = 30UL * 1000UL;
 inline constexpr unsigned long OTA_PERIODIC_CHECK_MS = 24UL * 60UL * 60UL * 1000UL;
 inline constexpr unsigned long OTA_MIN_RETRY_MS = 10UL * 60UL * 1000UL;
 inline constexpr unsigned long OTA_MIN_INTERVAL_MS = 60UL * 60UL * 1000UL;
@@ -635,14 +635,14 @@ inline String otaIndirVeYaz(const String& url, const String& beklenenSha256, con
                             bool& agHatasi) {
   agHatasi = false;
 
-  // IMZA ONCE: yalnizca imza anahtari hazirsa ve imza verisi mevcutsa dogrulanir; aksi halde standart SHA-256 + MD5.
-  const bool imzaZorunlu = (otaImzaAnahtarDurumuAl() == OTA_ANAHTAR_HAZIR && (!imzaIstegi.gomuluImza.isEmpty() || !imzaIstegi.imzaUrl.isEmpty()));
+  // IMZA ONCE (fail-closed): gomulu Ed25519 anahtari hazir degilse veya imza dogrulanamiyorsa hicbir paket kurulmaz.
+  if (otaImzaAnahtarDurumuAl() != OTA_ANAHTAR_HAZIR) {
+    return "imza: anahtar yer tutucu/gecersiz; OTA kapali";
+  }
   uint8_t imza[OTA_IMZA_BOYUT];
-  if (imzaZorunlu) {
-    const String imzaHata = otaImzaAl(imzaIstegi, imza, agHatasi);
-    if (!imzaHata.isEmpty()) {
-      return imzaHata;
-    }
+  const String imzaHata = otaImzaAl(imzaIstegi, imza, agHatasi);
+  if (!imzaHata.isEmpty()) {
+    return imzaHata;
   }
 
   WiFiClientSecure otaClient;
@@ -699,13 +699,11 @@ inline String otaIndirVeYaz(const String& url, const String& beklenenSha256, con
     return "sha256 uyusmuyor";
   }
 
-  // IMZA: anahtar hazirsa yuk (hedef + surum + boyut + sha256 [+ rollback_max]) Ed25519 ile dogrulanir.
-  if (imzaZorunlu) {
-    const String imzaSonuc = otaImzaYukunuDogrula(imza, imzaIstegi, static_cast<uint32_t>(akis.yazilan), hesaplanan);
-    if (!imzaSonuc.isEmpty()) {
-      Update.abort();
-      return imzaSonuc;
-    }
+  // IMZA (fail-closed): yuk (hedef + surum + boyut + sha256 [+ rollback_max]) Ed25519 ile dogrulanir.
+  const String imzaSonuc = otaImzaYukunuDogrula(imza, imzaIstegi, static_cast<uint32_t>(akis.yazilan), hesaplanan);
+  if (!imzaSonuc.isEmpty()) {
+    Update.abort();
+    return imzaSonuc;
   }
 
   if (!Update.end(false)) {
@@ -748,8 +746,22 @@ inline void otaCheckAndUpdate() {
   Serial.println("OTA kontrolu basladi.");
   otaPublishEvent("ota_check_started");
 
+  // C3 heap guvenligi: manifest TLS oturumu acilmadan once MQTT TLS oturumunu kapat.
+  bool mqttKapali = false;
+  auto mqttYenidenAc = [&]() {
+    if (mqttKapali && gOtaMqttAc != nullptr) {
+      mqttKapali = false;
+      gOtaMqttAc();
+    }
+  };
+  if (gOtaMqttKapat != nullptr) {
+    gOtaMqttKapat();
+    mqttKapali = true;
+  }
+
   JsonDocument manifest;
   if (!otaReadManifest(manifest)) {
+    mqttYenidenAc();
     Serial.print("OTA manifest hatasi: ");
     Serial.println(gOtaLastStatus);
     otaPublishEvent("ota_check_failed", gOtaLastStatus);
@@ -761,6 +773,7 @@ inline void otaCheckAndUpdate() {
   gOtaPeriodicIntervalMs = otaIntervalFromManifest(manifest);
   const String manifestTarget = String(manifest["target"] | "");
   if (!manifestTarget.isEmpty() && manifestTarget != OTA_TARGET) {
+    mqttYenidenAc();
     otaPersistStatus("hedef uyusmazligi: " + manifestTarget + " != " + String(OTA_TARGET));
     Serial.print("OTA HATA: Hedef mimari uyusmuyor! Cihaz hedefi: ");
     Serial.print(OTA_TARGET);
@@ -794,6 +807,7 @@ inline void otaCheckAndUpdate() {
   // Yalniz "guncel" dallarinda sifirlanir.
 
   if (usbRequired) {
+    mqttYenidenAc();
     otaPersistStatus("USB ile tam yukleme gerekli", version);
     otaPublishEvent("ota_usb_required", version);
     otaPlanNext(gOtaPeriodicIntervalMs);
@@ -802,6 +816,7 @@ inline void otaCheckAndUpdate() {
   }
 
   if (!updateAvailable || url.isEmpty() || version.isEmpty()) {
+    mqttYenidenAc();
     const String targetVersion = version.isEmpty() ? String(OTA_CURRENT_VERSION) : version;
     otaPersistStatus("guncel", targetVersion);
     Serial.println("OTA: cihaz guncel.");
@@ -819,6 +834,7 @@ inline void otaCheckAndUpdate() {
   if (otaSurumKarsilastir(version, String(OTA_CURRENT_VERSION)) <= 0) {
     dusurmeModu = dusurmeIzni && otaSurumKarsilastir(version, String(OTA_CURRENT_VERSION)) < 0;
     if (!dusurmeModu) {
+      mqttYenidenAc();
       otaPersistStatus("guncel", String(OTA_CURRENT_VERSION));
       Serial.println("OTA: manifest surumu mevcut surumden yeni degil; downgrade reddedildi.");
       otaPublishEvent("ota_up_to_date", String(OTA_CURRENT_VERSION));
@@ -832,6 +848,7 @@ inline void otaCheckAndUpdate() {
       rollbackMax = String(OTA_CURRENT_VERSION);
     }
     if (!otaImzaSurumGecerliMi(rollbackMax.c_str()) || otaSurumKarsilastir(String(OTA_CURRENT_VERSION), rollbackMax) > 0) {
+      mqttYenidenAc();
       otaPersistStatus("guncel", String(OTA_CURRENT_VERSION));
       Serial.println("OTA: surum dusurme izni bu cihazin surumunu kapsamiyor (rollback_max); dusurulmedi.");
       otaPublishEvent("ota_up_to_date", String(OTA_CURRENT_VERSION));
@@ -848,6 +865,7 @@ inline void otaCheckAndUpdate() {
   }
 
   if (!url.startsWith(OTA_ALLOWED_URL_PREFIX)) {
+    mqttYenidenAc();
     otaPersistStatus("indirme adresi reddedildi (https/sunucu uyusmuyor)", version);
     Serial.println("OTA HATA: manifest url izinli sunucu/HTTPS degil.");
     otaPublishEvent("ota_failed", gOtaLastStatus);
@@ -857,6 +875,7 @@ inline void otaCheckAndUpdate() {
   }
 
   if (!otaSha256HexGecerli(sha256)) {
+    mqttYenidenAc();
     otaPersistStatus("manifest sha256 yok/gecersiz", version);
     Serial.println("OTA HATA: manifest sha256 alani yok veya gecersiz; guncelleme yapilmadi.");
     otaPublishEvent("ota_failed", gOtaLastStatus);
@@ -865,29 +884,39 @@ inline void otaCheckAndUpdate() {
     return;
   }
 
-  // Imza on kosullari: yalnizca anahtar hazirsa kontrol edilir
-  if (otaImzaAnahtarDurumuAl() == OTA_ANAHTAR_HAZIR) {
-    if (!otaImzaSurumGecerliMi(version.c_str())) {
-      otaOnKosulReddi("imza: manifest surum alani gecersiz", version, "OTA HATA: manifest version alani imza yukune uygun degil; guncelleme yapilmadi.");
-      return;
-    }
-    if (imzaGomulu.isEmpty()) {
-      if (imzaUrl.isEmpty()) {
-        if (url.indexOf('?') >= 0 || url.indexOf('#') >= 0) {
-          otaOnKosulReddi("imza: adres turetilemedi (sig_url gerekli)", version, "OTA HATA: paket adresi sorgu iceriyor; imza adresi (sig_url) manifestte verilmeli.");
-          return;
-        }
-        imzaUrl = url + OTA_IMZA_DOSYA_EKI;  // varsayilan: paket adresi + ".sig"
-      }
-      if (!imzaUrl.startsWith(OTA_ALLOWED_URL_PREFIX)) {
-        otaOnKosulReddi("imza: adres reddedildi (https/sunucu uyusmuyor)", version, "OTA HATA: imza adresi izinli sunucu/HTTPS degil.");
+  // Imza on kosullari (fail-closed): anahtar hazir degilse hicbir paket indirilmez ve deneme hakki yakilmaz.
+  if (otaImzaAnahtarDurumuAl() != OTA_ANAHTAR_HAZIR) {
+    mqttYenidenAc();
+    otaOnKosulReddi(
+        "imza: anahtar yer tutucu/gecersiz; OTA kapali",
+        version,
+        "OTA HATA: gomulu Ed25519 anahtari yer tutucu/gecersiz; guncelleme REDDEDILDI.");
+    return;
+  }
+  if (!otaImzaSurumGecerliMi(version.c_str())) {
+    mqttYenidenAc();
+    otaOnKosulReddi("imza: manifest surum alani gecersiz", version, "OTA HATA: manifest version alani imza yukune uygun degil; guncelleme yapilmadi.");
+    return;
+  }
+  if (imzaGomulu.isEmpty()) {
+    if (imzaUrl.isEmpty()) {
+      if (url.indexOf('?') >= 0 || url.indexOf('#') >= 0) {
+        mqttYenidenAc();
+        otaOnKosulReddi("imza: adres turetilemedi (sig_url gerekli)", version, "OTA HATA: paket adresi sorgu iceriyor; imza adresi (sig_url) manifestte verilmeli.");
         return;
       }
+      imzaUrl = url + OTA_IMZA_DOSYA_EKI;  // varsayilan: paket adresi + ".sig"
+    }
+    if (!imzaUrl.startsWith(OTA_ALLOWED_URL_PREFIX)) {
+      mqttYenidenAc();
+      otaOnKosulReddi("imza: adres reddedildi (https/sunucu uyusmuyor)", version, "OTA HATA: imza adresi izinli sunucu/HTTPS degil.");
+      return;
     }
   }
 
   const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
   if (updatePartition == nullptr) {
+    mqttYenidenAc();
     otaPersistStatus("OTA partition yok; cihaza USB ile OTA partition tablosu yuklenmeli", version);
     Serial.println(gOtaLastStatus);
     otaPublishEvent("ota_failed", gOtaLastStatus);
@@ -896,11 +925,8 @@ inline void otaCheckAndUpdate() {
     return;
   }
 
-  if (otaImzaAnahtarDurumuAl() != OTA_ANAHTAR_HAZIR) {
-    Serial.println("OTA: imza anahtari yer tutucu/hazir degil; standart sha256/md5 ile guncelleniyor.");
-  }
-
   if (!otaDenemeHakkiAyir(version)) {
+    mqttYenidenAc();
     otaPersistStatus("deneme siniri asildi (" + String(OTA_MAX_DENEME) + "): " + version, version);
     Serial.println("OTA: ayni surum icin deneme siniri asildi, daha yeni surum bekleniyor.");
     otaPublishEvent("ota_failed", gOtaLastStatus);
@@ -918,11 +944,7 @@ inline void otaCheckAndUpdate() {
   Serial.print(" boyut: ");
   Serial.println(updatePartition->size);
 
-  // MQTT TLS oturumunu kapat: mbedtls tamponlari (~33 KB bitisik) serbest kalsin, ikinci (indirme) TLS oturumu bellek yetersizliginden
-  // (MBEDTLS_ERR_SSL_ALLOC_FAILED) dusmesin. availability=offline (retained) yayinlanir; bitince asagida yeniden baglanilir.
-  if (gOtaMqttKapat != nullptr) {
-    gOtaMqttKapat();
-  }
+  // MQTT oturumu manifest oncesi kapatildi; indirme boyunca kapali kalir.
 
   OtaImzaIstegi imzaIstegi;
   imzaIstegi.surum = version;
@@ -944,9 +966,7 @@ inline void otaCheckAndUpdate() {
       otaDenemeHakkiIadeEt(version);  // gecici ag hatasi: deneme hakki yanmasin (3 hak ~dakikalar icinde bitmesin)
     }
   }
-  if (gOtaMqttAc != nullptr) {
-    gOtaMqttAc();
-  }
+  mqttYenidenAc();
 
   if (!hata.isEmpty()) {
     Serial.println(gOtaLastStatus);

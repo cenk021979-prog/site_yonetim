@@ -10,7 +10,6 @@ import {
   DEFAULT_COMMAND_TTL_SEC,
   DEFAULT_COMMAND_WAIT_SEC,
   MAX_COMMAND_WAIT_SEC,
-  bridgeNotFound,
   conflictError,
   invalidField,
   parseCommandResultBody,
@@ -160,7 +159,7 @@ export async function waitForBridgeCommands(bridgeId, { timeoutSec = DEFAULT_COM
 export async function completeBridgeCommand(bridge, rawId, body, db = pool) {
   const cmdId = Number(rawId);
   if (!Number.isSafeInteger(cmdId) || cmdId <= 0) {
-    throw bridgeNotFound();
+    throw new PlatformError(404, 'COMMAND_NOT_FOUND', 'Komut bulunamadı.');
   }
   const parsed = parseCommandResultBody(body);
   const found = await db.query(
@@ -179,11 +178,22 @@ export async function completeBridgeCommand(bridge, rawId, body, db = pool) {
   if (row.status === 'expired') {
     throw conflictError('COMMAND_EXPIRED', 'Komutun süresi dolmuş.');
   }
-  await db.query(
+  const upd = await db.query(
     `UPDATE sc500_bridge_commands
         SET status = $2, result = $3::jsonb, completed_at = NOW()
-      WHERE id = $1 AND bridge_id = $4`,
+      WHERE id = $1 AND bridge_id = $4 AND status IN ('pending', 'running')
+      RETURNING id`,
     [cmdId, parsed.status, parsed.result === null ? null : JSON.stringify(parsed.result), bridge.id],
   );
+  if (!upd.rows?.[0]) {
+    const again = await db.query(
+      `SELECT status FROM sc500_bridge_commands WHERE id = $1 AND bridge_id = $2 LIMIT 1`,
+      [cmdId, bridge.id],
+    );
+    if (again.rows?.[0]?.status === 'expired') {
+      throw conflictError('COMMAND_EXPIRED', 'Komutun süresi dolmuş.');
+    }
+    return { ok: true, duplicate: true };
+  }
   return { ok: true, duplicate: false };
 }

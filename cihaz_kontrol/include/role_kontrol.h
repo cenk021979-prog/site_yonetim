@@ -90,6 +90,9 @@ inline void roleSetupLogYaz() {
 inline void roleManuelSeviye(uint8_t level) {
   const uint8_t aktifSeviye = ROLE_ACTIVE_LOW ? LOW : HIGH;
   if (level == aktifSeviye) {
+    if (roleTimer != nullptr) {
+      esp_timer_stop(roleTimer);  // calismiyorsa hata doner; onemsiz (kritik bolge disinda durdur)
+    }
     const unsigned long simdi = millis();
     portENTER_CRITICAL(&roleMux);
     roleAktif = true;
@@ -101,7 +104,6 @@ inline void roleManuelSeviye(uint8_t level) {
 
     digitalWrite(ROLE_PIN, aktifSeviye);
     if (roleTimer != nullptr) {
-      esp_timer_stop(roleTimer);  // calismiyorsa hata doner; onemsiz
       if (esp_timer_start_once(roleTimer, static_cast<uint64_t>(ROLE_MANUEL_TUTMA_MS) * 1000ULL) != ESP_OK) {
         Serial.println("Role zamanlayici baslatilamadi; loop tabanli birakma kullanilacak.");
       }

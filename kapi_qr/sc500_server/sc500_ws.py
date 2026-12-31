@@ -99,6 +99,8 @@ class SC500WebSocketManager:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.on_event_callback: Optional[Callable[[dict], None]] = None
         self.device_warnings: dict[str, list[str]] = {}
+        self._sync_locks: dict[str, asyncio.Lock] = {}
+        self._post_reg_handles: dict[str, asyncio.Task] = {}
         self._server = None
 
     def is_device_allowed(self, sn: str, peer_ip: str) -> bool:
@@ -449,6 +451,11 @@ class SC500WebSocketManager:
         - Only pushes users with version > device.synced_version (or all active users if force_full).
         - Advances synced_version per user only after device confirms result=true.
         """
+        lock = self._sync_locks.setdefault(sn, asyncio.Lock())
+        async with lock:
+            return await self._sync_device_users_locked(sn, force_full=force_full)
+
+    async def _sync_device_users_locked(self, sn: str, force_full: bool = False) -> dict:
         session = self.sessions.get(sn)
         if not session:
             return {"ok": False, "error": f"Cihaz bagli degil: {sn}"}
@@ -519,13 +526,17 @@ class SC500WebSocketManager:
                     pushed_any = True
                 else:
                     # Idempotent card removal on SC500D flash when card_no is cleared/revoked.
-                    await self.send_command(
+                    del_card_res = await self.send_command(
                         sn,
                         {"cmd": "deleteuser", "enrollid": uid, "backupnum": 11},
                         expect_ret="deleteuser",
                     )
+                    if del_card_res.get("reply") is None:
+                        ok_user = False
 
                 if u["pin"]:
+                    pin_str = str(u["pin"]).strip()
+                    pin_record = pin_str if pin_str.startswith("0") else _maybe_int(pin_str)
                     res = await self.send_command(
                         sn,
                         {
@@ -534,12 +545,21 @@ class SC500WebSocketManager:
                             "name": u["name"] or str(uid),
                             "backupnum": 10,
                             "admin": int(u["admin"]),
-                            "record": _maybe_int(u["pin"]),
+                            "record": pin_record,
                         },
                         expect_ret="setuserinfo",
                     )
                     ok_user = ok_user and res.get("ok", False)
                     pushed_any = True
+                else:
+                    # Idempotent PIN removal on SC500D flash when pin is cleared.
+                    del_pin_res = await self.send_command(
+                        sn,
+                        {"cmd": "deleteuser", "enrollid": uid, "backupnum": 10},
+                        expect_ret="deleteuser",
+                    )
+                    if del_pin_res.get("reply") is None:
+                        ok_user = False
 
                 if u.get("photo_b64"):
                     res = await self.send_command(
@@ -583,6 +603,8 @@ class SC500WebSocketManager:
                         expect_ret="setuserlock",
                     )
                     if not lock_res.get("ok"):
+                        if lock_res.get("reply") is None:
+                            ok_user = False
                         self.log_console(
                             "WARN",
                             sn,
@@ -801,8 +823,26 @@ class SC500WebSocketManager:
                 ret = data.get("ret")
 
                 if cmd == "reg":
-                    if data.get("sn"):
-                        sn = str(data["sn"])
+                    raw_reg_sn = str(data.get("sn") or "").strip()
+                    if not raw_reg_sn:
+                        self.log_console("SEC", sn, f"Bos SN ile reg reddedildi ({peer_ip})")
+                        await self._send_raw(ws, sn, {"ret": "reg", "result": False})
+                        await ws.close(code=4003, reason="Missing SN")
+                        return
+                    if authed_sn is not None and raw_reg_sn != authed_sn:
+                        self.log_console("SEC", authed_sn, f"Farkli SN ile yeniden reg reddedildi: {raw_reg_sn} ({peer_ip})")
+                        self.storage.record_event(
+                            sn=authed_sn,
+                            kind="security_rejected",
+                            detail=f"Yeniden reg SN degisimi reddedildi ({peer_ip})",
+                            access=0,
+                            source="security",
+                            needs_remote_sync=False,
+                        )
+                        await self._send_raw(ws, authed_sn, {"ret": "reg", "sn": raw_reg_sn, "result": False})
+                        await ws.close(code=4003, reason="SN mismatch")
+                        return
+                    sn = raw_reg_sn
                 elif authed_sn is None:
                     self.log_console("SEC", sn, f"reg oncesi yetkisiz WS paketi reddedildi ({peer_ip})")
                     self.storage.record_event(
@@ -873,7 +913,12 @@ class SC500WebSocketManager:
                             "nosendlog": 0,
                         },
                     )
-                    asyncio.create_task(self._post_reg_tasks(sn, devinfo, prev_last_seen=prev_last_seen))
+                    prev_task = self._post_reg_handles.pop(sn, None)
+                    if prev_task and not prev_task.done():
+                        prev_task.cancel()
+                    self._post_reg_handles[sn] = asyncio.create_task(
+                        self._post_reg_tasks(sn, devinfo, prev_last_seen=prev_last_seen)
+                    )
 
                 elif cmd == "sendqrcode":
                     qr_value = str(data.get("record", "")).strip()
@@ -888,17 +933,18 @@ class SC500WebSocketManager:
                     )
                     u_row = self.storage.get_user_by_id(decision.enrollid) if decision.enrollid > 0 else None
                     u_code = int(u_row["user_code"]) if (u_row and u_row.get("user_code") is not None) else None
+                    redacted_qr = redact_text(qr_value[:60])
                     self.storage.record_event(
                         sn=sn,
                         kind="qrcode",
-                        detail=f"QR='{qr_value[:60]}' -> {'ACILDI' if decision.access else 'RED'} ({decision.username} / {decision.reason})",
+                        detail=f"QR='{redacted_qr}' -> {'ACILDI' if decision.access else 'RED'} ({decision.username} / {decision.reason})",
                         enrollid=decision.enrollid,
                         user_code=u_code,
                         mode=13,
-                        qr_code=qr_value,
+                        qr_code="",
                         access=decision.access,
                         source="qr",
-                        raw_json=raw_msg,
+                        raw_json="",
                         event_uid=f"qr:{sn}:{uuid.uuid4().hex}",
                         needs_remote_sync=True,
                     )
@@ -955,12 +1001,16 @@ class SC500WebSocketManager:
         except websockets.exceptions.ConnectionClosed as exc:
             self.log_console("DISC", sn, f"Disconnected: code={exc.code} reason={exc.reason}")
         finally:
-            current = self.sessions.get(sn)
+            cleanup_sn = authed_sn or sn
+            current = self.sessions.get(cleanup_sn)
             if current and current.ws is ws:
-                del self.sessions[sn]
-                self.storage.set_device_online(sn, 0)
+                prev_task = self._post_reg_handles.pop(cleanup_sn, None)
+                if prev_task and not prev_task.done():
+                    prev_task.cancel()
+                del self.sessions[cleanup_sn]
+                self.storage.set_device_online(cleanup_sn, 0)
                 self.storage.record_event(
-                    sn=sn,
+                    sn=cleanup_sn,
                     kind="disc",
                     detail="Cihaz baglantisi kesildi",
                     source="device",

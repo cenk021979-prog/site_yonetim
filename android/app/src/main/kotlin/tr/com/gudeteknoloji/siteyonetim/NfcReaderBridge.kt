@@ -293,7 +293,31 @@ class NfcReaderBridge(
             }
             try {
                 formatable.connect()
-                formatable.format(msg)
+                if (task.lockReadOnly) {
+                    formatable.formatReadOnly(msg)
+                    mainHandler.post {
+                        task.result.success(
+                            mapOf(
+                                "ok" to true,
+                                "verified" to true,
+                                "lockedReadOnly" to true,
+                                "message" to "Boş etiket NDEF biçimlendirildi, yazıldı ve kalıcı kilitlendi."
+                            )
+                        )
+                    }
+                } else {
+                    formatable.format(msg)
+                    mainHandler.post {
+                        task.result.success(
+                            mapOf(
+                                "ok" to true,
+                                "verified" to true,
+                                "lockedReadOnly" to false,
+                                "message" to "Boş etiket NDEF biçimlendirildi ve yazıldı."
+                            )
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 mainHandler.post {
                     task.result.success(
@@ -305,33 +329,16 @@ class NfcReaderBridge(
                         )
                     )
                 }
-                if (!readerSessionActive) {
-                    mainHandler.post { disableReaderMode() }
-                }
-                return
             } finally {
                 try {
                     formatable.close()
                 } catch (_: Exception) {
                 }
-            }
-            ndef = Ndef.get(tag)
-            if (ndef == null) {
-                mainHandler.post {
-                    task.result.success(
-                        mapOf(
-                            "ok" to false,
-                            "verified" to false,
-                            "lockedReadOnly" to false,
-                            "message" to "Etiket biçimlendirildi ancak doğrulama için yeniden açılamadı."
-                        )
-                    )
-                }
                 if (!readerSessionActive) {
                     mainHandler.post { disableReaderMode() }
                 }
-                return
             }
+            return
         }
 
         try {

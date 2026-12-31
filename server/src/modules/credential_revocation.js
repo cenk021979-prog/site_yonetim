@@ -25,14 +25,29 @@ export async function revokeCredentialAccess(client, userCode) {
   );
   const push = await deletePushDataForUser(client, userCode);
   let sc500Revoked = 0;
+  const sc500Sp = 'sc500_cred_rev';
+  let sc500SpActive = false;
   try {
     const { isModuleActiveOnPlatform } = await import('./platform_modules_schema.js');
     if (await isModuleActiveOnPlatform('sc500_access')) {
+      const { pool } = await import('../db.js');
+      if (client !== pool) {
+        await client.query(`SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = true;
+      }
       const { revokeSc500AccessForUser } = await import('./sc500_access_service.js');
       const res = await revokeSc500AccessForUser(client, { userCode, anonymize: false });
       sc500Revoked = res.revokedEnrollments;
+      if (sc500SpActive) {
+        await client.query(`RELEASE SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = false;
+      }
     }
   } catch (error) {
+    if (sc500SpActive) {
+      await client.query(`ROLLBACK TO SAVEPOINT ${sc500Sp}`).catch(() => {});
+      await client.query(`RELEASE SAVEPOINT ${sc500Sp}`).catch(() => {});
+    }
     console.error('[credential_revocation] SC500D iptali basarisiz:', error?.code || error?.name || 'error');
   }
   return {

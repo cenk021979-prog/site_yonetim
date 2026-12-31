@@ -7,6 +7,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pool } from '../db.js';
 import { listAccessibleDoorsForUser, recordDoorAccessLog } from '../services/door_service.js';
+import { isDoorChannelAllowed } from '../services/door_access_policy.js';
 import { reconcileLocalOpenLogs } from '../services/door_log_service.js';
 import { parsePositiveId } from './people_common.js';
 import { PlatformError } from './errors.js';
@@ -95,7 +96,7 @@ export async function enqueueSyncNowForSite(siteCode, { requestedBy = null, reas
 
 // --- Köprü Kimlik Doğrulama ---
 
-export async function authenticateBridge(rawKey, db = pool) {
+export async function authenticateBridge(rawKey, db = pool, { allowDisabledModule = false } = {}) {
   const parsed = parseBridgeKey(rawKey);
   if (!parsed) throw invalidBridgeKey();
 
@@ -111,7 +112,8 @@ export async function authenticateBridge(rawKey, db = pool) {
     throw invalidBridgeKey();
   }
   const siteCode = Number(row.site_code);
-  if (!(await isModuleEnabled(siteCode, SC500_ACCESS_MODULE))) {
+  const modEnabled = await isModuleEnabled(siteCode, SC500_ACCESS_MODULE);
+  if (!modEnabled && !allowDisabledModule) {
     throw moduleDisabled();
   }
   return {
@@ -119,6 +121,7 @@ export async function authenticateBridge(rawKey, db = pool) {
     siteCode,
     bridgeUid: row.bridge_uid,
     name: row.name,
+    ...(modEnabled ? {} : { moduleDisabled: true }),
   };
 }
 
@@ -280,6 +283,7 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
     }
 
     const openedAt = evt.eventTime ? new Date(evt.eventTime) : new Date();
+    const triggerType = triggerTypeForSc500Event(evt.kind, evt.source);
     try {
       await logDoorAccess({
         siteCode: bridge.siteCode,
@@ -287,14 +291,14 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
         doorName: mapped.doorName,
         userCode,
         userName,
-        triggerType: triggerTypeForSc500Event(evt.kind, evt.source),
+        triggerType,
         openedAt,
         deviceUid: evt.deviceSn,
       });
       if (
         db === pool
         && mapped.doorId !== null
-        && (evt.source === 'sc500_app_local' || evt.source === 'sc500_nfc_tap_local')
+        && (triggerType === 'sc500_app_local' || triggerType === 'sc500_nfc_tap_local')
       ) {
         await reconcileLocalOpenLogs({ siteCode: bridge.siteCode, doorId: mapped.doorId, around: openedAt }, db);
       }
@@ -314,6 +318,20 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
 export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
   const sinceRaw = query.since !== undefined && query.since !== '' ? Number(query.since) : 0;
   const since = Number.isSafeInteger(sinceRaw) && sinceRaw >= 0 ? sinceRaw : 0;
+  if (bridge?.moduleDisabled === true) {
+    return {
+      ok: true,
+      schema_version: SC500_SCHEMA_VERSION,
+      server_time: new Date().toISOString(),
+      cursor: String(since),
+      has_more: false,
+      module_disabled: true,
+      enrollments: [],
+      cards: [],
+      devices: [],
+      revoked_users: [],
+    };
+  }
   const limitRaw = query.limit !== undefined ? Number(query.limit) : DEFAULT_SYNC_LIMIT;
   const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0
     ? Math.min(limitRaw, MAX_SYNC_LIMIT)
@@ -614,23 +632,28 @@ export async function upsertBridgeDevice({ siteCode, actor, rawBridgeId, body },
     throw error;
   }
   if (input.doorId !== null && input.isActive !== false) {
-    const actorUserCode = actorFromAuthUser(actor).userCode;
-    await db.query(
-      `INSERT INTO site_modules (site_code, module_code, enabled, updated_by, updated_at)
-       VALUES ($1, 'door_control', TRUE, $2, NOW())
-       ON CONFLICT (site_code, module_code)
-       DO UPDATE SET enabled = TRUE, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
-      [siteCode, actorUserCode],
-    );
+    if (await isModuleActiveOnPlatform('door_control', db)) {
+      const actorUserCode = actorFromAuthUser(actor).userCode;
+      await db.query(
+        `INSERT INTO site_modules (site_code, module_code, enabled, updated_by, updated_at)
+         VALUES ($1, 'door_control', TRUE, $2, NOW())
+         ON CONFLICT (site_code, module_code) DO NOTHING`,
+        [siteCode, actorUserCode],
+      );
+    }
   }
+  const tokenRotated = !existingTokenEnc || input.rotateLocalToken;
   await recordAudit(db, {
     actor,
     action: 'sc500_device.upserted',
     siteCode,
     targetType: 'sc500_bridge_device',
     targetId: String(row.id),
-    details: { bridge_id: bridgeId, local_uid: row.local_uid, door_id: input.doorId, token_rotated: !existingTokenEnc || input.rotateLocalToken },
+    details: { bridge_id: bridgeId, local_uid: row.local_uid, door_id: input.doorId, token_rotated: tokenRotated },
   });
+  if (tokenRotated || input.isActive === false) {
+    await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'device_upserted' }, db);
+  }
   return {
     item: {
       id: Number(row.id),
@@ -650,16 +673,21 @@ export async function createOrEnsureEnrollment({ siteCode, actor, body }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${siteCode}`]);
-
-    let userCode = null;
+    // Deadlock prevention: lock site_people FOR KEY SHARE BEFORE advisory lock (matches card/people flows).
+    let lockedPerson = null;
     if (input.personId !== null) {
       const pRes = await client.query(
-        `SELECT id, user_code FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1`,
+        `SELECT id, user_code FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1 FOR KEY SHARE`,
         [input.personId, siteCode],
       );
       if (!pRes.rows?.[0]) throw personNotFound();
-      userCode = pRes.rows[0].user_code === null ? null : Number(pRes.rows[0].user_code);
+      lockedPerson = pRes.rows[0];
+    }
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${siteCode}`]);
+
+    let userCode = null;
+    if (lockedPerson !== null) {
+      userCode = lockedPerson.user_code === null ? null : Number(lockedPerson.user_code);
 
       const existing = await client.query(
         `SELECT id, enrollid, kind, totp_secret_enc, valid_from, valid_to, max_uses, is_active, version
@@ -686,8 +714,19 @@ export async function createOrEnsureEnrollment({ siteCode, actor, body }) {
           );
           cur.version = upd.rows[0].version;
           bumped = true;
+          await recordAudit(client, {
+            actor,
+            action: 'sc500_enrollment.totp_rotated',
+            siteCode,
+            targetType: 'sc500_enrollment',
+            targetId: String(cur.id),
+            details: { enrollid: Number(cur.enrollid), person_id: input.personId },
+          }, { inTransaction: true });
         }
         await client.query('COMMIT');
+        if (bumped) {
+          await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'totp_rotated' });
+        }
         return {
           created: false,
           rotated: bumped,
@@ -744,6 +783,7 @@ export async function createOrEnsureEnrollment({ siteCode, actor, body }) {
       details: { enrollid, kind: row.kind, person_id: input.personId },
     }, { inTransaction: true });
     await client.query('COMMIT');
+    await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'enroll_created' });
   return {
     created: true,
     rotated: false,
@@ -798,6 +838,9 @@ export async function getMySc500Credentials(
     const did = Number(d.id ?? d.door_id);
     if (!Number.isSafeInteger(sc) || !Number.isSafeInteger(did)) continue;
     if (siteFilter !== null && sc !== siteFilter) continue;
+    if (d.feature_qr_enabled !== undefined || d.qr_entry_active !== undefined) {
+      if (!isDoorChannelAllowed({ door: d, channel: 'qr', authUser })) continue;
+    }
     if (!doorsBySite.has(sc)) doorsBySite.set(sc, new Map());
     doorsBySite.get(sc).set(did, {
       door_id: did,
@@ -915,7 +958,7 @@ export async function getSc500LocalControlForDoor(
         AND bd.door_id = $2
         AND bd.is_active = TRUE
         AND b.is_active = TRUE
-      ORDER BY bd.last_seen_at DESC NULLS LAST, bd.id ASC
+      ORDER BY b.last_seen_at DESC NULLS LAST, bd.last_seen_at DESC NULLS LAST, bd.id ASC
       LIMIT 1`,
     [sc, did, SC500_ACCESS_MODULE],
   );
@@ -954,7 +997,7 @@ export async function getSc500LocalControlForDoor(
 }
 
 export async function rotateSc500TokensForSite(
-  { siteCode, reason },
+  { siteCode, reason, force = false },
   db = pool,
   { isPlatformActive = isModuleActiveOnPlatform } = {},
 ) {
@@ -962,7 +1005,7 @@ export async function rotateSc500TokensForSite(
   if (!Number.isSafeInteger(code) || code <= 0) {
     return 0;
   }
-  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+  if (!force && !(await isPlatformActive(SC500_ACCESS_MODULE))) {
     return 0;
   }
   const devRes = await db.query(
@@ -1146,6 +1189,30 @@ export async function revokeSc500AccessForPerson(client, { siteCode, personId, u
   return Number(upd?.rowCount ?? 0);
 }
 
+export async function deactivateSc500DevicesForDoor(siteCode, doorId, { reason = 'door_removed', db = pool } = {}) {
+  const sc = Number(siteCode);
+  const did = Number(doorId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(did) || did <= 0) return 0;
+  try {
+    const upd = await db.query(
+      `UPDATE sc500_bridge_devices
+          SET is_active = FALSE,
+              door_id = NULL,
+              updated_at = NOW()
+        WHERE site_code = $1 AND door_id = $2`,
+      [sc, did],
+    );
+    const count = Number(upd?.rowCount ?? 0);
+    if (count > 0) {
+      console.info('[sc500] Kapı cihaz eşlemesi pasifleştirildi:', { siteCode: sc, doorId: did, count, reason });
+    }
+    return count;
+  } catch (error) {
+    console.error('[sc500] deactivateSc500DevicesForDoor basarisiz:', error?.code || error?.name || 'error');
+    return 0;
+  }
+}
+
 export async function revokeSc500AccessForUser(client, { userCode, anonymize = false }) {
   const uc = Number(userCode);
   if (!Number.isSafeInteger(uc) || uc <= 0) return { sites: [], revokedEnrollments: 0 };
@@ -1161,8 +1228,8 @@ export async function revokeSc500AccessForUser(client, { userCode, anonymize = f
   for (const sc of siteCodes) {
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${sc}`]);
     const setCols = anonymize
-      ? `is_active = FALSE, revoked_at = NOW(), display_name = NULL, user_code = NULL, totp_secret_enc = NULL, version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`
-      : `is_active = FALSE, revoked_at = NOW(), version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`;
+      ? `is_active = FALSE, revoked_at = COALESCE(revoked_at, NOW()), display_name = NULL, user_code = NULL, totp_secret_enc = NULL, version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`
+      : `is_active = FALSE, revoked_at = COALESCE(revoked_at, NOW()), version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`;
     const upd = await client.query(
       `UPDATE sc500_enrollments
           SET ${setCols}
@@ -1214,6 +1281,15 @@ export async function bumpSc500EnrollmentForCardChange(dbOrClient, { siteCode, p
         return false;
       }
     }
+    // Lock site_people BEFORE advisory lock to match card/people lock ordering.
+    let prePerson = null;
+    if (ensureEnrollment) {
+      const pPre = await client.query(
+        `SELECT user_code, full_name FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1 FOR KEY SHARE`,
+        [pid, sc],
+      );
+      prePerson = pPre.rows?.[0] || null;
+    }
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${sc}`]);
     const upd = await client.query(
       `UPDATE sc500_enrollments
@@ -1227,15 +1303,7 @@ export async function bumpSc500EnrollmentForCardChange(dbOrClient, { siteCode, p
       if (useTx) await client.query('COMMIT');
       return true;
     }
-    if (!ensureEnrollment) {
-      if (useTx) await client.query('COMMIT');
-      return false;
-    }
-    const pRes = await client.query(
-      `SELECT user_code, full_name FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1`,
-      [pid, sc],
-    );
-    if (!pRes.rows?.[0]) {
+    if (!ensureEnrollment || !prePerson) {
       if (useTx) await client.query('COMMIT');
       return false;
     }
@@ -1248,7 +1316,7 @@ export async function bumpSc500EnrollmentForCardChange(dbOrClient, { siteCode, p
     await client.query(
       `INSERT INTO sc500_enrollments (site_code, person_id, user_code, enrollid, kind, display_name, totp_secret_enc, valid_from)
        VALUES ($1, $2, $3, $4, 'resident', $5, $6, NOW())`,
-      [sc, pid, pRes.rows[0].user_code, enrollid, pRes.rows[0].full_name, secretEnc],
+      [sc, pid, prePerson.user_code, enrollid, prePerson.full_name, secretEnc],
     );
     if (useTx) await client.query('COMMIT');
     return true;

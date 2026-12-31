@@ -209,6 +209,7 @@ class IndividualDoorCard extends StatelessWidget {
     required this.onScanScreenQr,
     required this.onShowQr,
     required this.onGuestPass,
+    this.onSc500OfflineQr,
     this.successTick = 0,
   });
 
@@ -224,6 +225,7 @@ class IndividualDoorCard extends StatelessWidget {
   final VoidCallback onScanScreenQr;
   final VoidCallback onShowQr;
   final VoidCallback onGuestPass;
+  final VoidCallback? onSc500OfflineQr;
 
   @override
   Widget build(BuildContext context) {
@@ -250,6 +252,14 @@ class IndividualDoorCard extends StatelessWidget {
           tone: m.isOnline ? AppTone.success : AppTone.neutral,
           variant: AppButtonVariant.tonal,
           onPressed: onShowQr,
+        ),
+      if (door.hasSc500Device && onSc500OfflineQr != null)
+        PrimaryActionButton(
+          label: 'SC500D Çevrimdışı QR Göster',
+          icon: Icons.qr_code_rounded,
+          tone: AppTone.success,
+          variant: AppButtonVariant.tonal,
+          onPressed: onSc500OfflineQr,
         ),
       if (m.showGuestPass)
         PrimaryActionButton(

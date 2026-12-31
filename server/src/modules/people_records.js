@@ -85,13 +85,28 @@ export async function deactivatePersonRecord(client, { siteCode, personId, actor
     }
   }
   await deactivatePersonVehicles(client, { siteCode, personId, actor, reason });
+  const sc500Sp = 'sc500_person_rev';
+  let sc500SpActive = false;
   try {
     const { isModuleActiveOnPlatform } = await import('./platform_modules_schema.js');
     if (await isModuleActiveOnPlatform('sc500_access')) {
+      const { pool } = await import('../db.js');
+      if (client !== pool) {
+        await client.query(`SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = true;
+      }
       const { revokeSc500AccessForPerson } = await import('./sc500_access_service.js');
       await revokeSc500AccessForPerson(client, { siteCode, personId, userCode: row.user_code ?? null });
+      if (sc500SpActive) {
+        await client.query(`RELEASE SAVEPOINT ${sc500Sp}`);
+        sc500SpActive = false;
+      }
     }
   } catch (error) {
+    if (sc500SpActive) {
+      await client.query(`ROLLBACK TO SAVEPOINT ${sc500Sp}`).catch(() => {});
+      await client.query(`RELEASE SAVEPOINT ${sc500Sp}`).catch(() => {});
+    }
     console.error('[people_records] SC500D iptali basarisiz:', error?.code || error?.name || 'error');
   }
   return deactivated;

@@ -27,15 +27,17 @@ class DoorCard extends StatelessWidget {
   AppTone get _hardwareTone {
     if (door.isHardwareWroom) return AppTone.violet;
     if (door.isHardwareC3) return AppTone.primary;
-    return door.hasDevice ? AppTone.success : AppTone.warning;
+    return door.hasAnyDevice ? AppTone.success : AppTone.warning;
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final th = Theme.of(context).textTheme;
-    final hasDevice = door.assignedDeviceUid != null &&
-        door.assignedDeviceUid!.trim().isNotEmpty;
+    final hasDevice = door.hasAnyDevice;
+    final isOnline = door.hasDevice
+        ? door.assignedDeviceIsOnline
+        : (door.hasSc500Device ? door.sc500Online : null);
     final hasMenu = (hasDevice && onReplaceDevice != null) ||
         onEditDoor != null ||
         onDeleteDoor != null ||
@@ -45,7 +47,7 @@ class DoorCard extends StatelessWidget {
     // uyarı, çevrimiçi = başarı, çevrimdışı = hata, durum bilinmiyor = nötr.
     final statusTone = !hasDevice
         ? AppTone.warning
-        : switch (door.assignedDeviceIsOnline) {
+        : switch (isOnline) {
             true => AppTone.success,
             false => AppTone.danger,
             null => AppTone.neutral,
@@ -96,11 +98,11 @@ class DoorCard extends StatelessWidget {
                     const SizedBox(height: AppSpace.xs),
                     if (hasDevice) ...[
                       Text(
-                        'UID: ${door.assignedDeviceUid} • ${door.hardwareModelTitle}',
+                        'UID: ${door.effectiveDeviceUid} • ${door.hardwareModelTitle}',
                         style: th.bodyMedium,
                       ),
                       if (door.assignedDeviceFirmwareVersion != null ||
-                          door.assignedDeviceIsOnline != null ||
+                          isOnline != null ||
                           door.assignedDeviceLocalIp != null) ...[
                         const SizedBox(height: AppSpace.xs),
                         Wrap(
@@ -108,15 +110,13 @@ class DoorCard extends StatelessWidget {
                           spacing: AppSpace.sm,
                           runSpacing: AppSpace.xs,
                           children: [
-                            if (door.assignedDeviceIsOnline != null)
+                            if (isOnline != null)
                               StatusChip(
-                                label: door.assignedDeviceIsOnline == true
-                                    ? 'Online'
-                                    : 'Offline',
-                                tone: door.assignedDeviceIsOnline == true
+                                label: isOnline ? 'Online' : 'Offline',
+                                tone: isOnline
                                     ? AppTone.success
                                     : AppTone.danger,
-                                pulse: door.assignedDeviceIsOnline == true,
+                                pulse: isOnline,
                               ),
                             if (door.assignedDeviceFirmwareVersion != null)
                               Text(

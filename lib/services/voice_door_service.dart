@@ -423,8 +423,7 @@ class VoiceDoorService extends ChangeNotifier {
       }
       final matched = resolution.door!;
 
-      if (matched.assignedDeviceUid == null ||
-          matched.assignedDeviceUid!.trim().isEmpty) {
+      if (!matched.hasAnyDevice) {
         final message =
             '${matched.doorName} kapısına henüz aktif bir cihaz atanmamış.';
         _status = VoiceStatus.error;

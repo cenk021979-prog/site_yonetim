@@ -1,6 +1,6 @@
 import { api, toast } from "./api.js";
 
-const TEXT_FIELDS = [
+const NON_SECRET_FIELDS = [
   "remote_api_base",
   "remote_ws_url",
   "remote_logs_endpoint",
@@ -8,12 +8,11 @@ const TEXT_FIELDS = [
   "remote_qrcodes_endpoint",
   "site_id",
   "bridge_id",
-  "api_token",
-  "offline_qr_secret",
   "offline_qr_prefix",
   "log_sync_interval_sec",
   "user_pull_interval_sec",
 ];
+const SECRET_FIELDS = ["api_token", "offline_qr_secret"];
 
 let loaded = false;
 
@@ -56,10 +55,20 @@ export async function loadRemoteConfig() {
   const c = res.config;
   document.getElementById("rm_remote_enabled").checked = !!c.remote_enabled;
   document.getElementById("rm_reconcile_on_connect").checked = !!c.reconcile_on_connect;
-  TEXT_FIELDS.forEach((f) => {
+  NON_SECRET_FIELDS.forEach((f) => {
     const el = document.getElementById("rm_" + f);
     if (el && c[f] !== undefined) el.value = c[f];
   });
+  const tokEl = document.getElementById("rm_api_token");
+  if (tokEl) {
+    tokEl.value = "";
+    tokEl.placeholder = c.has_api_token ? `Kayıtlı (${c.api_token_masked || "****"}) — değiştirmek için yazın` : "Uzak sunucudan alınan API token";
+  }
+  const secEl = document.getElementById("rm_offline_qr_secret");
+  if (secEl) {
+    secEl.value = "";
+    secEl.placeholder = c.has_offline_qr_secret ? "Kayıtlı — değiştirmek için yazın" : "İnternetsiz QR HMAC anahtarı";
+  }
   renderRemoteStatus(res.status, res.unsynced_count);
 }
 
@@ -89,9 +98,14 @@ async function saveRemoteConfig(refreshFn) {
     remote_enabled: document.getElementById("rm_remote_enabled").checked,
     reconcile_on_connect: document.getElementById("rm_reconcile_on_connect").checked,
   };
-  TEXT_FIELDS.forEach((f) => {
+  NON_SECRET_FIELDS.forEach((f) => {
     const el = document.getElementById("rm_" + f);
     if (el) body[f] = el.value;
+  });
+  SECRET_FIELDS.forEach((f) => {
+    const el = document.getElementById("rm_" + f);
+    const v = el ? el.value.trim() : "";
+    if (v) body[f] = v;
   });
 
   const res = await api("/api/bridge/config", "POST", body);
@@ -110,15 +124,15 @@ async function testRemoteConnection() {
   out.textContent = "Test ediliyor (HTTP + WSS)...";
   const res = await api("/api/bridge/test", "POST", {});
   const h = res.http || {};
-  const w = res.ws || {};
+  const c = res.claim || {};
   const hLine = h.reachable
     ? `HTTP API : ERİŞİLEBİLİR (HTTP ${h.status}, ${h.ms} ms)`
     : `HTTP API : ULAŞILAMADI (${h.error || "hata"}, ${h.ms || 0} ms)`;
-  const wLine = w.reachable
-    ? `WSS Tünel: BAĞLANDI (${w.ms} ms)`
-    : `WSS Tünel: BAĞLANAMADI (${w.error || "hata"}, ${w.ms || 0} ms)`;
-  out.textContent = `${hLine}\n${wLine}`;
-  toast(h.reachable ? "Uzak sunucuya erişim var!" : "Uzak sunucuya ulaşılamadı", h.reachable ? "ok" : "err");
+  const cLine = c.ok
+    ? `Claim/Auth: DOĞRULANDI (${c.ms} ms)`
+    : `Claim/Auth: BAŞARISIZ (${c.error || "token yok veya hatalı"}, ${c.ms || 0} ms)`;
+  out.textContent = `${hLine}\n${cLine}`;
+  toast(h.reachable && c.ok ? "Uzak sunucu bağlantısı ve kimlik doğrulandı!" : (h.reachable ? "Sunucuya erişildi ama claim başarısız" : "Uzak sunucuya ulaşılamadı"), h.reachable && c.ok ? "ok" : "err");
 }
 
 async function syncRemoteNow(refreshFn) {

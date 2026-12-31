@@ -11,6 +11,10 @@ import {
   rotateLocalControlTokensForDeviceIds,
   rotateLocalControlTokensForSite,
 } from './device_service.js';
+import {
+  deactivateSc500DevicesForDoor,
+  enrichDoorsWithSc500Status,
+} from '../modules/sc500_access_service.js';
 import { createUser } from './user_service.js';
 import { applyTrialToNewSubscription } from '../modules/management_company_service.js';
 import { assertSiteNameAvailable, siteNameConflictOrSame } from './site_setup_core.js';
@@ -942,11 +946,12 @@ export async function getSiteStructure(siteCode) {
     listSiteApartments(siteCode),
     listSiteDoors(siteCode),
   ]);
+  const enrichedDoors = await enrichDoorsWithSc500Status(doors);
   return {
     site: mapSiteRow(site),
     blocks: blocks.map(mapBlockRow),
     apartments: apartments.map(mapApartmentRow),
-    doors: doors.map(mapDoorRow),
+    doors: enrichedDoors.map(mapDoorRow),
   };
 }
 
@@ -1372,6 +1377,7 @@ export async function syncSiteStructureCounts({
         throw new Error('Cihaz atamasi olan kapilar varken kapi sayisi azaltilamaz.');
       }
       for (const door of removableDoors.slice(0, removeCount)) {
+        await deactivateSc500DevicesForDoor(siteCode, Number(door.id), { reason: 'door_removed', db: client });
         await client.query(`DELETE FROM site_doors WHERE id = $1`, [Number(door.id)]);
       }
     }
