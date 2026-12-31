@@ -27,9 +27,11 @@ import {
   waitForBridgeCommands,
 } from '../src/modules/sc500_access_commands.js';
 import {
+  dispatchSc500RemoteOpen,
   getMySc500Credentials,
   getSc500LocalControlForDoor,
   ingestEventsBatch,
+  resolveSc500RemoteTargetForDoor,
   rotateSc500TokensForSite,
   syncBridgeCredentials,
 } from '../src/modules/sc500_access_service.js';
@@ -565,5 +567,105 @@ describe('F4c: passive NFC door tag well-known & landing endpoints', () => {
     assert.equal(xss.statusCode, 200);
     assert.ok(!xss.body.includes('<script>'));
     assert.match(xss.body, /eksik veya geçersiz/);
+  });
+});
+
+describe('F5: remote open routing (K6 — no double pulse, BRIDGE_OFFLINE, idempotent request_id)', () => {
+  it('resolveSc500RemoteTargetForDoor returns null without DB query when module disabled', async () => {
+    const res = await resolveSc500RemoteTargetForDoor(
+      { siteCode: 1001, doorId: 5 },
+      { query: async () => { throw new Error('must not query db'); } },
+      { isPlatformActive: async () => false },
+    );
+    assert.equal(res, null);
+  });
+
+  it('dispatchSc500RemoteOpen throws 503 BRIDGE_OFFLINE without enqueueing when bridge is offline', async () => {
+    let enqueueCalled = false;
+    await assert.rejects(
+      () => dispatchSc500RemoteOpen(
+        {
+          siteCode: 1001,
+          doorId: 5,
+          target: { bridgeId: 3, deviceSn: 'SC500D R11033', deviceUid: 'SC500D_R11033', bridgeOnline: false, online: false, localControl: { available: false } },
+          authUser: { user_code: 77 },
+        },
+        {
+          enqueue: async () => {
+            enqueueCalled = true;
+            return { command: null, duplicate: false };
+          },
+        },
+      ),
+      (err) => err.statusCode === 503 && err.code === 'BRIDGE_OFFLINE',
+    );
+    assert.equal(enqueueCalled, false);
+  });
+
+  it('dispatchSc500RemoteOpen enqueues single open_door command with ttlSec=10 and remote_bridge source', async () => {
+    const calls = [];
+    const out = await dispatchSc500RemoteOpen(
+      {
+        siteCode: 1001,
+        doorId: 5,
+        target: {
+          bridgeId: 3,
+          deviceSn: 'SC500D R11033',
+          deviceUid: 'SC500D_R11033',
+          localIp: '192.168.1.112',
+          lastSeenAt: '2026-12-31T10:00:00.000Z',
+          bridgeOnline: true,
+          online: true,
+          localControl: { token: 't', ip: '192.168.1.112', port: 8765, available: true, proto: 3, user_code: 77, user_key: 'k' },
+        },
+        authUser: { user_code: 77 },
+        requestId: 'req-f5-001',
+        triggerType: 'sc500_nfc_tap_remote',
+      },
+      {
+        enqueue: async (args) => {
+          calls.push(args);
+          return { command: { id: 99, request_id: args.requestId }, duplicate: false };
+        },
+      },
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].action, 'open_door');
+    assert.equal(calls[0].ttlSec, 10);
+    assert.equal(calls[0].requestId, 'req-f5-001');
+    assert.equal(calls[0].payload.source, 'remote_bridge');
+    assert.equal(calls[0].payload.trigger_type, 'sc500_nfc_tap_remote');
+    assert.equal(out.requestId, 'req-f5-001');
+    assert.equal(out.deviceStatus.hw, 'sc500d');
+    assert.equal(out.deviceStatus.mqtt_connected, false);
+  });
+
+  it('resolveSc500RemoteTargetForDoor returns online bridge target with v3 localControl', async () => {
+    const rawToken = 'f5testtoken0123456789abcdef0123456789abcdef012345';
+    const enc = encryptSc500Secret(rawToken);
+    const nowMs = Date.parse('2026-12-31T10:00:00Z');
+    const fakeDb = {
+      query: async () => ({
+        rows: [{
+          bridge_id: 3,
+          device_sn: 'SC500D R11033',
+          local_uid: 'SC500D_R11033',
+          local_ip: '192.168.1.112',
+          local_control_token_enc: enc,
+          last_seen_at: new Date(nowMs - 10_000),
+          bridge_last_seen_at: new Date(nowMs - 15_000),
+        }],
+      }),
+    };
+    const target = await resolveSc500RemoteTargetForDoor(
+      { siteCode: 1001, doorId: 5, allowLocal: true, userCode: 77 },
+      fakeDb,
+      { isPlatformActive: async () => true, nowMs },
+    );
+    assert.equal(target.bridgeId, 3);
+    assert.equal(target.bridgeOnline, true);
+    assert.equal(target.online, true);
+    assert.equal(target.localControl.proto, 3);
+    assert.equal(target.localControl.user_code, 77);
   });
 });

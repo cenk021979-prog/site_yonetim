@@ -4,13 +4,15 @@
 //  - TOTP sırları ve local_control_token AES-256-GCM (SC500_SECRET_KEY || JWT_SECRET) ile şifreli saklanır.
 //  - Loglara token, TOTP sırrı, imza veya tam kart UID'i ASLA yazılmaz.
 
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { pool } from '../db.js';
 import { listAccessibleDoorsForUser, recordDoorAccessLog } from '../services/door_service.js';
 import { parsePositiveId } from './people_common.js';
+import { PlatformError } from './errors.js';
 import { isModuleEnabled } from './module_service.js';
 import { isModuleActiveOnPlatform } from './platform_modules_schema.js';
 import { actorFromAuthUser, recordAudit } from './audit_service.js';
+import { enqueueBridgeCommand } from './sc500_access_commands.js';
 import {
   DEFAULT_SYNC_LIMIT,
   MAX_SYNC_LIMIT,
@@ -32,6 +34,7 @@ import {
   parseCreateBridgeBody,
   parseEnrollmentBody,
   parseHeartbeatBody,
+  parseRequestId,
   parseUpsertDeviceBody,
   personNotFound,
   triggerTypeForSc500Event,
@@ -898,4 +901,113 @@ export async function rotateSc500TokensForSite(
   }
   console.info('[sc500] Site local_control_token döndürüldü:', { siteCode: code, count: rows.length, reason });
   return rows.length;
+}
+
+// --- F5: Uzaktan Açma Yönlendirmesi (K6 — çift pulse yok, BRIDGE_OFFLINE) ---
+
+export async function resolveSc500RemoteTargetForDoor(
+  { siteCode, doorId, allowLocal = true, userCode = null },
+  db = pool,
+  { isPlatformActive = isModuleActiveOnPlatform, nowMs = Date.now() } = {},
+) {
+  const sc = Number(siteCode);
+  const did = Number(doorId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(did) || did <= 0) {
+    return null;
+  }
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return null;
+  }
+
+  const res = await db.query(
+    `SELECT bd.bridge_id, bd.device_sn, bd.local_uid, bd.local_ip, bd.local_control_token_enc, bd.last_seen_at,
+            b.last_seen_at AS bridge_last_seen_at
+       FROM sc500_bridge_devices bd
+       INNER JOIN sc500_bridges b ON b.id = bd.bridge_id
+       INNER JOIN site_modules sm ON sm.site_code = bd.site_code AND sm.module_code = $3 AND sm.enabled = TRUE
+      WHERE bd.site_code = $1
+        AND bd.door_id = $2
+        AND bd.is_active = TRUE
+        AND b.is_active = TRUE
+      ORDER BY b.last_seen_at DESC NULLS LAST, bd.last_seen_at DESC NULLS LAST, bd.id ASC
+      LIMIT 1`,
+    [sc, did, SC500_ACCESS_MODULE],
+  );
+  const row = res.rows?.[0];
+  if (!row) {
+    return null;
+  }
+
+  const token = allowLocal === true ? safeDecrypt(row.local_control_token_enc) : null;
+  const bridgeOnline = isFreshTimestamp(row.bridge_last_seen_at, nowMs);
+  const deviceOnline = bridgeOnline && isFreshTimestamp(row.last_seen_at, nowMs);
+  const localIp = row.local_ip ?? null;
+  const localControl = {
+    token,
+    ip: localIp,
+    port: 8765,
+    available: allowLocal === true && Boolean(token),
+  };
+
+  const parsedUserCode = Number(userCode);
+  if (allowLocal === true && token && Number.isSafeInteger(parsedUserCode) && parsedUserCode > 0) {
+    localControl.proto = 3;
+    localControl.user_code = parsedUserCode;
+    localControl.user_key = deriveLocalV3UserKey(token, parsedUserCode);
+  }
+
+  return {
+    bridgeId: Number(row.bridge_id),
+    deviceSn: row.device_sn,
+    deviceUid: row.local_uid,
+    localIp,
+    lastSeenAt: isoOrNull(row.last_seen_at),
+    bridgeOnline,
+    online: deviceOnline,
+    localControl,
+  };
+}
+
+export async function dispatchSc500RemoteOpen(
+  { siteCode, doorId, target, authUser, requestId = null, triggerType = 'sc500_remote' },
+  { db = pool, enqueue = enqueueBridgeCommand } = {},
+) {
+  if (!target || target.bridgeOnline !== true) {
+    throw new PlatformError(503, 'BRIDGE_OFFLINE', 'SC500D yerel köprüsü çevrimdışı.');
+  }
+  const resolvedRequestId = parseRequestId(requestId) || randomUUID();
+  const { command, duplicate } = await enqueue(
+    {
+      siteCode: Number(siteCode),
+      bridgeId: target.bridgeId,
+      requestId: resolvedRequestId,
+      action: 'open_door',
+      deviceSn: target.deviceSn,
+      payload: {
+        door_num: 1,
+        source: 'remote_bridge',
+        trigger_type: triggerType,
+        reason: `remote_app door=${Number(doorId)}`,
+      },
+      ttlSec: 10,
+      requestedBy: actorFromAuthUser(authUser).userCode,
+    },
+    db,
+  );
+  return {
+    command,
+    duplicate,
+    requestId: resolvedRequestId,
+    deviceStatus: {
+      device_uid: target.deviceUid,
+      mqtt_connected: false,
+      local_ip: target.localIp,
+      local_control_port: 8765,
+      local_control_available: target.localControl.available,
+      online: target.online,
+      hw: 'sc500d',
+      last_seen_at: target.lastSeenAt,
+      local_control: target.localControl,
+    },
+  };
 }

@@ -35,7 +35,11 @@ import {
 } from '../services/geofence_service.js';
 import { auditLog, mapDoorRow } from '../utils/helpers.js';
 import { isDoorModuleDisabled, moduleFieldOf } from '../modules/door_guard.js';
-import { getSc500LocalControlForDoor } from '../modules/sc500_access_service.js';
+import {
+  dispatchSc500RemoteOpen,
+  getSc500LocalControlForDoor,
+  resolveSc500RemoteTargetForDoor,
+} from '../modules/sc500_access_service.js';
 
 export const appDoorsRouter = express.Router();
 
@@ -69,6 +73,10 @@ function respondKnownError(res, error) {
   }
   if (error?.code === 'DEVICE_OFFLINE') {
     res.status(409).json({ error: 'Cihaz online gorunmuyor.', code: 'DEVICE_OFFLINE' });
+    return true;
+  }
+  if (error?.code === 'BRIDGE_OFFLINE') {
+    res.status(503).json({ error: 'SC500D yerel koprusu cevrimdisi.', code: 'BRIDGE_OFFLINE' });
     return true;
   }
   const status = Number(error?.statusCode);
@@ -197,8 +205,20 @@ appDoorsRouter.post('/app/doors/:id/open', authRequired, doorCommandRateLimiter,
     if (!door) {
       return res.status(404).json({ error: 'Kapi bulunamadi.' });
     }
-    if (!door.assigned_device_uid) {
-      return res.status(409).json({ error: 'Bu kapiya cihaz atanmamis.' });
+    const hasSmartKeyPass = Boolean(door.assigned_device_uid);
+    const allowLocal = isDoorChannelAllowed({ door, channel: 'local', authUser: req.authUser });
+    const reqUserCode = Number(req.authUser.user_code || req.authUser.id);
+    let sc500Target = null;
+    if (!hasSmartKeyPass) {
+      sc500Target = await resolveSc500RemoteTargetForDoor({
+        siteCode: Number(door.site_code),
+        doorId: Number(door.id),
+        allowLocal,
+        userCode: reqUserCode,
+      });
+      if (!sc500Target) {
+        return res.status(409).json({ error: 'Bu kapiya cihaz atanmamis.' });
+      }
     }
 
     // C2: site politikası (uzaktan açma kapalıysa 403 REMOTE_OPEN_DISABLED; super_user istisnası korunur)
@@ -211,6 +231,75 @@ appDoorsRouter.post('/app/doors/:id/open', authRequired, doorCommandRateLimiter,
       authUser: req.authUser,
       doorName: door.door_name,
     });
+
+    // K6: Kapıda SmartKeyPass çevrimiçiyse YALNIZ MQTT; değilse ve SC500D varsa YALNIZ Long-Polling (çift pulse yok).
+    let useSc500Route = !hasSmartKeyPass;
+    if (hasSmartKeyPass) {
+      const smartStatus = getDeviceRuntimeStatus(door.assigned_device_uid);
+      if (smartStatus.mqtt_connected !== true) {
+        sc500Target = await resolveSc500RemoteTargetForDoor({
+          siteCode: Number(door.site_code),
+          doorId: Number(door.id),
+          allowLocal,
+          userCode: reqUserCode,
+        });
+        if (sc500Target) {
+          useSc500Route = true;
+        }
+      }
+    }
+
+    if (useSc500Route && sc500Target) {
+      const triggerType = (body.trigger_source === 'nfc_tap' || body.source === 'nfc_tap')
+        ? 'sc500_nfc_tap_remote'
+        : 'sc500_remote';
+      const sc500Res = await dispatchSc500RemoteOpen({
+        siteCode: Number(door.site_code),
+        doorId: Number(door.id),
+        target: sc500Target,
+        authUser: req.authUser,
+        requestId: body.request_id ?? req.headers['x-request-id'] ?? null,
+        triggerType,
+      });
+
+      void (async () => {
+        try {
+          auditLog('door_open_command', {
+            user_code: Number(req.authUser.id),
+            role: req.authUser.role,
+            door_id: Number(door.id),
+            site_code: Number(door.site_code),
+            device_uid: sc500Target.deviceUid,
+            source: triggerType,
+            request_id: sc500Res.requestId,
+          });
+          const apartmentLabel = await apartmentLabelForUser(req.authUser, ['apartment_owner']);
+          await recordDoorAccessLog({
+            siteCode: Number(door.site_code),
+            doorId: Number(door.id),
+            doorName: door.door_name || 'Site Kapisi',
+            userCode: Number(req.authUser.id),
+            userName: req.authUser.full_name || req.authUser.email,
+            userRole: req.authUser.role,
+            apartmentLabel,
+            triggerType,
+            openedAt: new Date(),
+            ipAddress: req.ip,
+            deviceUid: sc500Target.deviceSn,
+          });
+        } catch (err) {
+          console.error('Kapi gecis logu DB kayit hatasi:', err.message);
+        }
+      })();
+
+      return res.status(202).json({
+        ok: true,
+        door: mapDoorRow(door),
+        device_status: sc500Res.deviceStatus,
+        request_id: sc500Res.requestId,
+        duplicate: sc500Res.duplicate,
+      });
+    }
 
     await publishDoorPulse({
       deviceUid: door.assigned_device_uid,
