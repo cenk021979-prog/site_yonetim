@@ -1,6 +1,6 @@
 import json
 import os
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
 from dpapi_store import DPAPI_PREFIX, is_dpapi_supported, protect_secret, unprotect_secret
@@ -27,6 +27,9 @@ class BridgeConfig:
     local_ctrl_enabled: bool = True
     local_ctrl_port: int = 8765
     local_ctrl_accept_v2: bool = True
+
+    # SC500D device SN + IP allowlist (empty = allow all for backward compatibility)
+    allowed_devices: list = field(default_factory=list)
 
     # Remote server (api.gudeteknoloji.com.tr — F1 /bridge/v1 contract)
     remote_enabled: bool = False

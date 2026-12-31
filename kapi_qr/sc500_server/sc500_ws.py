@@ -13,6 +13,7 @@ from typing import Any, Callable, Optional
 import websockets
 
 from config import BridgeConfig
+from log_redact import redact_payload, redact_text
 from qr_auth import verify_qr
 from storage import BridgeStorage, now_str
 
@@ -98,8 +99,28 @@ class SC500WebSocketManager:
         self.on_event_callback: Optional[Callable[[dict], None]] = None
         self._server = None
 
+    def is_device_allowed(self, sn: str, peer_ip: str) -> bool:
+        allowlist = getattr(self.cfg, "allowed_devices", None) or []
+        if not allowlist:
+            return True
+        peer_host = str(peer_ip or "").rsplit(":", 1)[0].strip()
+        target_sn = str(sn or "").strip()
+        for entry in allowlist:
+            if isinstance(entry, str):
+                if entry.strip() == target_sn:
+                    return True
+            elif isinstance(entry, dict):
+                entry_sn = str(entry.get("sn") or "").strip()
+                entry_ip = str(entry.get("ip") or "").strip()
+                if entry_sn and entry_sn == target_sn and (not entry_ip or entry_ip == peer_host):
+                    return True
+        return False
+
     def log_console(self, direction: str, sn: str, payload: Any):
-        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        if isinstance(payload, (dict, list)):
+            text = json.dumps(redact_payload(payload), ensure_ascii=False)
+        else:
+            text = redact_text(str(payload))
         if len(text) > 500:
             text = text[:500] + "... [truncated]"
         entry = {"ts": now_str(), "dir": direction, "sn": sn, "msg": text}
@@ -117,6 +138,8 @@ class SC500WebSocketManager:
             ping_timeout=None,
         )
         self.log_console("SYS", "SERVER", f"SC500D WebSocket listening on ws://{self.cfg.ws_host}:{self.cfg.ws_port}")
+        if not (getattr(self.cfg, "allowed_devices", None) or []):
+            self.log_console("WARN", "SEC", "allowed_devices bos — tum cihazlar kabul ediliyor (saha icin SN+IP tanimlayin).")
 
     async def stop(self):
         if self._server:
@@ -726,6 +749,20 @@ class SC500WebSocketManager:
                 ret = data.get("ret")
 
                 if cmd == "reg":
+                    if not self.is_device_allowed(sn, peer_ip):
+                        self.log_console("SEC", sn, f"Yetkisiz cihaz baglantisi reddedildi ({peer_ip})")
+                        self.storage.record_event(
+                            sn=sn,
+                            kind="security_rejected",
+                            detail=f"allowed_devices disi baglanti reddedildi ({peer_ip})",
+                            access=0,
+                            source="security",
+                            needs_remote_sync=False,
+                        )
+                        await self._send_raw(ws, sn, {"ret": "reg", "sn": sn, "result": False})
+                        await ws.close(code=4003, reason="Device not allowed")
+                        return
+
                     devinfo = data.get("devinfo", {}) or {}
                     session = DeviceSession(
                         sn=sn,

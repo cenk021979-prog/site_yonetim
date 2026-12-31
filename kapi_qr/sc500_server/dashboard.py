@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import csv
+import hmac
 import io
 import json
 import mimetypes
@@ -13,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import segno
 
 from config import BridgeConfig, save_config
+from log_redact import mask_secret_preview
 from qr_auth import generate_signed_offline_qr, generate_totp_qr
 from remote_bridge import RemoteCloudBridge
 from sc500_ws import SC500WebSocketManager
@@ -75,6 +77,14 @@ class DashboardServer:
             return next(iter(self.sc500.sessions.keys()))
         return ""
 
+    def _security_warnings(self) -> list[str]:
+        warnings = []
+        if not (self.cfg.local_api_key or "").strip():
+            warnings.append("local_api_key tanimli degil; panel yalniz 127.0.0.1 uzerinden erisilebilir.")
+        if not (getattr(self.cfg, "allowed_devices", None) or []):
+            warnings.append("allowed_devices listesi bos; tum SC500D seri numaralari kabul ediliyor.")
+        return warnings
+
     def start(self):
         parent = self
 
@@ -83,7 +93,15 @@ class DashboardServer:
                 pass
 
             def _add_cors_headers(self):
-                self.send_header("Access-Control-Allow-Origin", parent.cfg.cors_allowed_origins or "*")
+                raw_cfg = str(parent.cfg.cors_allowed_origins or "").strip()
+                if raw_cfg == "*":
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                elif raw_cfg:
+                    allowed = {item.strip() for item in raw_cfg.split(",") if item.strip()}
+                    req_origin = (self.headers.get("Origin") or "").strip()
+                    if req_origin and req_origin in allowed:
+                        self.send_header("Access-Control-Allow-Origin", req_origin)
+                        self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key, Accept")
                 self.send_header("Access-Control-Max-Age", "86400")
@@ -93,11 +111,13 @@ class DashboardServer:
                 if not required:
                     return True
                 auth = self.headers.get("Authorization", "")
-                if auth.startswith("Bearer ") and auth[7:].strip() == required:
+                if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), required):
                     return True
-                if self.headers.get("X-Api-Key", "").strip() == required:
+                x_key = self.headers.get("X-Api-Key", "").strip()
+                if x_key and hmac.compare_digest(x_key, required):
                     return True
-                if (parsed_qs.get("api_key") or [""])[0].strip() == required:
+                q_key = (parsed_qs.get("api_key") or [""])[0].strip()
+                if q_key and hmac.compare_digest(q_key, required):
                     return True
                 self._send_json(401, {"ok": False, "error": "Unauthorized: invalid API key", "code": "UNAUTHORIZED"})
                 return False
@@ -309,9 +329,12 @@ class DashboardServer:
                                 "site_id": parent.cfg.site_id,
                                 "bridge_id": parent.cfg.bridge_id,
                                 "card_uid_format": parent.cfg.card_uid_format,
-                                "api_token": parent.cfg.api_token,
-                                "offline_qr_secret": parent.cfg.offline_qr_secret,
+                                "has_api_token": bool(parent.cfg.api_token),
+                                "api_token_masked": mask_secret_preview(parent.cfg.api_token),
+                                "has_offline_qr_secret": bool(parent.cfg.offline_qr_secret),
                                 "offline_qr_prefix": parent.cfg.offline_qr_prefix,
+                                "local_api_key_configured": bool((parent.cfg.local_api_key or "").strip()),
+                                "allowed_devices": list(getattr(parent.cfg, "allowed_devices", None) or []),
                                 "log_sync_interval_sec": parent.cfg.log_sync_interval_sec,
                                 "user_pull_interval_sec": parent.cfg.user_pull_interval_sec,
                                 "heartbeat_interval_sec": parent.cfg.heartbeat_interval_sec,
@@ -350,6 +373,7 @@ class DashboardServer:
                             "allow_all_qr": parent.storage.get_setting("allow_all_qr", "1") == "1",
                             "user_version": parent.storage.get_current_user_version(),
                             "unsynced_count": parent.storage.count_unsynced_events(),
+                            "security_warnings": parent._security_warnings(),
                             "devices": parent.storage.list_devices(),
                             "users": users,
                             "qrcodes": parent.storage.list_qrcodes(),
@@ -691,10 +715,15 @@ class DashboardServer:
             allow_reuse_address = True
             daemon_threads = True
 
-        self._httpd = ReuseThreadingHTTPServer((self.cfg.http_host, self.cfg.http_port), Handler)
+        effective_host = self.cfg.http_host
+        if not (self.cfg.local_api_key or "").strip() and effective_host not in ("127.0.0.1", "localhost", "::1"):
+            effective_host = "127.0.0.1"
+            self.sc500.log_console("WARN", "SEC", "local_api_key bos -> panel yalniz 127.0.0.1 uzerinde dinleniyor.")
+
+        self._httpd = ReuseThreadingHTTPServer((effective_host, self.cfg.http_port), Handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
-        self.sc500.log_console("SYS", "HTTP", f"Panel & API hazir: http://localhost:{self.cfg.http_port}")
+        self.sc500.log_console("SYS", "HTTP", f"Panel & API hazir: http://{effective_host}:{self.cfg.http_port}")
 
     def stop(self):
         if self._httpd:

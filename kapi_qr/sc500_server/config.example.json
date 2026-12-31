@@ -26,8 +26,9 @@
   "reconcile_on_connect": true,
   "device_cmd_timeout_sec": 10.0,
   "local_api_key": "",
-  "cors_allowed_origins": "*",
+  "cors_allowed_origins": "http://127.0.0.1:8080,http://localhost:8080",
   "local_ctrl_enabled": true,
   "local_ctrl_port": 8765,
-  "local_ctrl_accept_v2": true
+  "local_ctrl_accept_v2": true,
+  "allowed_devices": []
 }
