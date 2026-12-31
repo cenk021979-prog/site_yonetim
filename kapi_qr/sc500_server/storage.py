@@ -124,9 +124,9 @@ class BridgeStorage:
                 CREATE INDEX IF NOT EXISTS idx_users_version ON users(version);
                 """
             )
-            # Safe schema migration for existing DBs
-            cols = [r["name"] for r in cur.execute("PRAGMA table_info(users)").fetchall()]
-            migrations = [
+            # Safe additive schema migrations for existing DBs
+            user_cols = [r["name"] for r in cur.execute("PRAGMA table_info(users)").fetchall()]
+            user_migrations = [
                 ("photo_b64", "TEXT NOT NULL DEFAULT ''"),
                 ("weekzone", "INTEGER NOT NULL DEFAULT 1"),
                 ("apartment", "TEXT NOT NULL DEFAULT ''"),
@@ -135,10 +135,30 @@ class BridgeStorage:
                 ("role_label", "TEXT NOT NULL DEFAULT 'Sakin'"),
                 ("notes", "TEXT NOT NULL DEFAULT ''"),
                 ("qr_enabled", "INTEGER NOT NULL DEFAULT 1"),
+                ("totp_secret", "TEXT NOT NULL DEFAULT ''"),
+                ("user_code", "INTEGER"),
+                ("person_id", "INTEGER"),
             ]
-            for col_name, col_def in migrations:
-                if col_name not in cols:
+            for col_name, col_def in user_migrations:
+                if col_name not in user_cols:
                     cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+            dev_cols = [r["name"] for r in cur.execute("PRAGMA table_info(devices)").fetchall()]
+            for col_name, col_def in [
+                ("local_uid", "TEXT NOT NULL DEFAULT ''"),
+                ("local_control_token", "TEXT NOT NULL DEFAULT ''"),
+                ("door_id", "INTEGER"),
+            ]:
+                if col_name not in dev_cols:
+                    cur.execute(f"ALTER TABLE devices ADD COLUMN {col_name} {col_def}")
+
+            ev_cols = [r["name"] for r in cur.execute("PRAGMA table_info(access_events)").fetchall()]
+            for col_name, col_def in [
+                ("pc_received_at", "TEXT NOT NULL DEFAULT ''"),
+                ("user_code", "INTEGER"),
+            ]:
+                if col_name not in ev_cols:
+                    cur.execute(f"ALTER TABLE access_events ADD COLUMN {col_name} {col_def}")
             self.conn.commit()
 
     # ---------- Settings ----------
@@ -238,6 +258,36 @@ class BridgeStorage:
             )
             self.conn.commit()
 
+    def update_device_bridge_binding(
+        self,
+        sn: str,
+        local_uid: str = "",
+        local_control_token: str = "",
+        door_id: Optional[int] = None,
+    ):
+        with self.lock:
+            existing = self.conn.execute("SELECT sn FROM devices WHERE sn=?", (sn,)).fetchone()
+            if existing is None:
+                self.conn.execute(
+                    """
+                    INSERT INTO devices(sn, online, synced_version, last_seen, local_uid, local_control_token, door_id)
+                    VALUES(?, 0, 0, ?, ?, ?, ?)
+                    """,
+                    (sn, now_str(), str(local_uid or ""), str(local_control_token or ""), door_id),
+                )
+            else:
+                self.conn.execute(
+                    """
+                    UPDATE devices
+                    SET local_uid=?,
+                        local_control_token=?,
+                        door_id=?
+                    WHERE sn=?
+                    """,
+                    (str(local_uid or ""), str(local_control_token or ""), door_id, sn),
+                )
+            self.conn.commit()
+
     def get_device(self, sn: str) -> Optional[dict]:
         with self.lock:
             row = self.conn.execute("SELECT * FROM devices WHERE sn=?", (sn,)).fetchone()
@@ -278,6 +328,9 @@ class BridgeStorage:
         notes: str = "",
         qr_enabled: int = 1,
         clear_photo: bool = False,
+        totp_secret: Optional[str] = None,
+        user_code: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> dict:
         with self.lock:
             ver = self._next_user_version_locked()
@@ -285,9 +338,10 @@ class BridgeStorage:
                 """
                 INSERT INTO users(
                     enrollid, name, card_no, pin, admin, valid_from, valid_to, enabled, deleted,
-                    version, updated_at, photo_b64, weekzone, apartment, phone, plate_no, role_label, notes, qr_enabled
+                    version, updated_at, photo_b64, weekzone, apartment, phone, plate_no, role_label, notes, qr_enabled,
+                    totp_secret, user_code, person_id
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(enrollid) DO UPDATE SET
                     name=excluded.name,
                     card_no=excluded.card_no,
@@ -306,7 +360,10 @@ class BridgeStorage:
                     plate_no=excluded.plate_no,
                     role_label=excluded.role_label,
                     notes=excluded.notes,
-                    qr_enabled=excluded.qr_enabled
+                    qr_enabled=excluded.qr_enabled,
+                    totp_secret=CASE WHEN ?=1 THEN excluded.totp_secret ELSE users.totp_secret END,
+                    user_code=CASE WHEN ?=1 THEN excluded.user_code ELSE users.user_code END,
+                    person_id=CASE WHEN ?=1 THEN excluded.person_id ELSE users.person_id END
                 """,
                 (
                     int(enrollid),
@@ -327,7 +384,13 @@ class BridgeStorage:
                     str(role_label or "Sakin").strip(),
                     str(notes or "").strip(),
                     int(qr_enabled),
+                    "" if totp_secret is None else str(totp_secret),
+                    user_code,
+                    person_id,
                     1 if clear_photo else 0,
+                    1 if totp_secret is not None else 0,
+                    1 if user_code is not None else 0,
+                    1 if person_id is not None else 0,
                 ),
             )
             self.conn.commit()
@@ -518,9 +581,11 @@ class BridgeStorage:
         raw_json: str = "",
         event_uid: Optional[str] = None,
         needs_remote_sync: bool = True,
+        user_code: Optional[int] = None,
     ) -> tuple[bool, str]:
         """Returns (inserted_new, event_uid). Safe against duplicate delivery."""
         ev_time = event_time or now_str()
+        pc_rx = now_str()
         uid = event_uid or compute_event_uid(sn, enrollid, ev_time, mode, event_code, qr_code)
         synced_val = 0 if needs_remote_sync else 1
         with self.lock:
@@ -528,17 +593,19 @@ class BridgeStorage:
                 cur = self.conn.execute(
                     """
                     INSERT INTO access_events(
-                        event_uid, ts, event_time, sn, kind, enrollid, mode, inout,
+                        event_uid, ts, event_time, pc_received_at, sn, kind, enrollid, user_code, mode, inout,
                         event_code, qr_code, access, source, detail, photo_path, raw_json, synced
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid,
-                        now_str(),
+                        pc_rx,
                         ev_time,
+                        pc_rx,
                         sn,
                         kind,
                         int(enrollid or 0),
+                        user_code,
                         int(mode or 0),
                         int(inout or 0),
                         int(event_code or 0),

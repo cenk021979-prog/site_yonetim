@@ -73,6 +73,12 @@ export function initUsersView(refreshFn) {
 export function renderUsers(state) {
   if (!state) return;
   lastStateRef = state;
+  const addBtn = document.getElementById("btnOpenUserModal");
+  if (addBtn) {
+    const ro = Boolean(state.remote_managed);
+    addBtn.disabled = ro;
+    addBtn.title = ro ? "Kullanıcılar uzak sunucudan yönetilir (salt-okunur mod)." : "";
+  }
   const q = (document.getElementById("userSearch").value || "").toLowerCase();
 
   const rows = state.users.filter((u) => {

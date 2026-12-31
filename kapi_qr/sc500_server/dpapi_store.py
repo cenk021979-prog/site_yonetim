@@ -1,0 +1,90 @@
+"""Windows DPAPI secret protection using standard-library ctypes (zero extra pip deps)."""
+
+import base64
+import ctypes
+import sys
+from ctypes import wintypes
+
+DPAPI_PREFIX = "dpapi:"
+CRYPTPROTECT_UI_FORBIDDEN = 0x01
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", wintypes.DWORD),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+def is_dpapi_supported() -> bool:
+    return sys.platform == "win32"
+
+
+def protect_secret(plain: str) -> str:
+    """Encrypts a plaintext secret with Windows DPAPI (CurrentUser scope).
+
+    Empty values or values already prefixed with 'dpapi:' are returned unchanged.
+    On non-Windows platforms returns the input unchanged.
+    """
+    text = str(plain or "")
+    if not text or text.startswith(DPAPI_PREFIX):
+        return text
+    if not is_dpapi_supported():
+        return text
+
+    raw = text.encode("utf-8")
+    in_buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        "GudeSC500Bridge",
+        None,
+        None,
+        None,
+        CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("Windows DPAPI CryptProtectData failed")
+    try:
+        encrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return DPAPI_PREFIX + base64.b64encode(encrypted).decode("ascii")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def unprotect_secret(value: str) -> str:
+    """Decrypts a 'dpapi:<base64>' secret; plaintext values pass through unchanged."""
+    text = str(value or "")
+    if not text or not text.startswith(DPAPI_PREFIX):
+        return text
+    if not is_dpapi_supported():
+        raise RuntimeError("DPAPI secret cannot be decrypted on a non-Windows host")
+
+    raw = base64.b64decode(text[len(DPAPI_PREFIX):].encode("ascii"))
+    in_buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        CRYPTPROTECT_UI_FORBIDDEN,
+        ctypes.byref(out_blob),
+    )
+    if not ok:
+        raise OSError("Windows DPAPI CryptUnprotectData failed")
+    try:
+        decrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return decrypted.decode("utf-8")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)

@@ -296,18 +296,26 @@ class DashboardServer:
                             "ok": True,
                             "config": {
                                 "remote_enabled": parent.cfg.remote_enabled,
+                                "remote_managed": bool(parent.cfg.remote_enabled),
                                 "remote_api_base": parent.cfg.remote_api_base,
+                                "remote_claim_endpoint": parent.cfg.remote_claim_endpoint,
+                                "remote_heartbeat_endpoint": parent.cfg.remote_heartbeat_endpoint,
                                 "remote_ws_url": parent.cfg.remote_ws_url,
                                 "remote_logs_endpoint": parent.cfg.remote_logs_endpoint,
+                                "remote_sync_endpoint": parent.cfg.remote_sync_endpoint,
+                                "remote_commands_wait_endpoint": parent.cfg.remote_commands_wait_endpoint,
                                 "remote_users_endpoint": parent.cfg.remote_users_endpoint,
                                 "remote_qrcodes_endpoint": parent.cfg.remote_qrcodes_endpoint,
                                 "site_id": parent.cfg.site_id,
                                 "bridge_id": parent.cfg.bridge_id,
+                                "card_uid_format": parent.cfg.card_uid_format,
                                 "api_token": parent.cfg.api_token,
                                 "offline_qr_secret": parent.cfg.offline_qr_secret,
                                 "offline_qr_prefix": parent.cfg.offline_qr_prefix,
                                 "log_sync_interval_sec": parent.cfg.log_sync_interval_sec,
                                 "user_pull_interval_sec": parent.cfg.user_pull_interval_sec,
+                                "heartbeat_interval_sec": parent.cfg.heartbeat_interval_sec,
+                                "command_wait_timeout_sec": parent.cfg.command_wait_timeout_sec,
                                 "reconcile_on_connect": parent.cfg.reconcile_on_connect,
                             },
                             "status": parent.remote.status,
@@ -337,6 +345,7 @@ class DashboardServer:
                         {
                             "ok": True,
                             "remote_api_base": parent.cfg.remote_api_base,
+                            "remote_managed": bool(parent.cfg.remote_enabled),
                             "remote": parent.remote.status,
                             "allow_all_qr": parent.storage.get_setting("allow_all_qr", "1") == "1",
                             "user_version": parent.storage.get_current_user_version(),
@@ -525,6 +534,16 @@ class DashboardServer:
                     self._send_json(200, {"ok": True, "removed_count": len(removed_ids), "removed_ids": removed_ids})
 
                 elif parsed.path == "/api/users":
+                    if parent.cfg.remote_enabled:
+                        self._send_json(
+                            403,
+                            {
+                                "ok": False,
+                                "code": "REMOTE_MANAGED",
+                                "error": "Kullanıcılar uzak sunucudan yönetilir (salt-okunur mod).",
+                            },
+                        )
+                        return
                     enrollid = int(body["enrollid"])
                     u = parent.storage.upsert_user(
                         enrollid=enrollid,
@@ -644,6 +663,16 @@ class DashboardServer:
                         parent.storage.delete_qrcode(code)
                     self._send_json(200, {"ok": True})
                 elif parsed.path == "/api/users":
+                    if parent.cfg.remote_enabled:
+                        self._send_json(
+                            403,
+                            {
+                                "ok": False,
+                                "code": "REMOTE_MANAGED",
+                                "error": "Kullanıcılar uzak sunucudan yönetilir (salt-okunur mod).",
+                            },
+                        )
+                        return
                     eid = int((qs.get("enrollid") or ["0"])[0])
                     if eid:
                         parent.storage.mark_user_deleted(eid)
