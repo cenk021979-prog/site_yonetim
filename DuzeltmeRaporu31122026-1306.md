@@ -223,3 +223,25 @@
    - Çift ve hayalet `door_access_logs` giderilmesi, `request_id` ad-alanlama, boş `sn` zehirli kuyruk koruması.
    - Long-polling lost wake-up yarışı (+ PM2 cluster için `LISTEN`/`NOTIFY`), `POST /open` terminal `online` kontrolü ve heartbeat `online: false` güncellemesi.
    - `has_more` sayfalaması (`LIMIT + 1`), `reconcile_logs` dinamik gün penceresi, `compute_event_uid` benzersizliği, `max_uses` uygulanması, `sendlog` tür eşlemesi (`pin`/`card`/`face`/`qr`), `/nfc/door` CSP + rate-limit + `u=` deep link ve `maintenance_service.js` 30 günlük temizlik.
+   - Canlı log gözlemleri (`B-M8`, `B-M9`): olay listesi `event_time DESC, id DESC` sıralaması, yerel-only olaylarda **"Yerel"** rozeti (`synced=-1`), saha öncesi cihaz eski test loglarının temizlenmesi ve `F-L1` (`easy_view_home_test.dart:281` `ensureVisible` düzeltmesi).
+
+---
+
+## 5. Canlı Log & Test Gözlemleri (2026-12-31 13:14)
+
+### Köprü Paneli Ekran Görüntüsü Bulguları
+- **B-M8. Panel log sıralaması & cihazdaki eski test kayıtları:**
+  - `Yeni Logları Çek (getnewlog)` işlemi cihaz hafızasında önceden kalmış `2026-05-18` tarihli 6 eski test kaydını çekti.
+  - Panel olay tablosu `event_time DESC` yerine `id DESC` ile sıralandığından `2026-05-18` tarihli eski kayıtlar `2026-12-31` kayıtlarının üstünde görünüyor.
+  - **Çözüm:** Panel/API sorgusunu `ORDER BY event_time DESC, id DESC` yapın ve saha devreye almadan önce cihazdaki eski test loglarını temizleyin.
+- **B-M9. Yerel sistem olaylarında yanıltıcı yeşil "Senkron" rozeti:**
+  - `reg`, `disc`, `user_sync` gibi uzak sunucuya gönderilmeyen (`needs_remote_sync=False`) yerel sistem olayları SQLite'ta `synced=1` olarak saklandığı için "Uzak Sunucu" sütununda **"Yerel"** yerine yeşil **"Senkron"** rozeti gösteriyor.
+  - **Çözüm:** Yerel-only olayları ayrı bir durum koduyla (`synced = -1` veya `local_only`) saklayıp arayüzde **"Yerel"** rozetiyle ayırın.
+- **Canlı doğrulanan önceki bulgular (`B-M2`, `B-H1`, `B-M4`):**
+  - `enrollid=0 mode=door_event event=2` (3 adet) ve `remote_open (local_panel)` (`13:13:57`) kayıtlarının `punch` / `Kuyrukta` olarak beklediği; temiz internete geçildiğinde VPS `door_access_logs` tablosuna **`sc500_card` ("SC500D Kullanıcısı")** olarak yanlış sınıflanma (`B-M2`) ve saat dilimsiz ISO nedeniyle **`+3 saat` kayma** (`B-H1`) riski taşıdığı canlı kanıtlandı.
+  - `Ethernet 2` (`fatih 5`) SSL proxy engeli nedeniyle toplam 8 olayın `Kuyrukta` biriktiği canlı doğrulandı (`B-M4`).
+
+### Flutter Test Gözlemi
+- **F-L1. `test/screens/easy_view_home_test.dart:281` viewport/scroll hatası:**
+  - `AuthService.openDoor` imza uyumu `openDoorWithSource` delegasyonu ile 10 mevcut test dosyasına dokunulmadan düzeltildi (`flutter analyze`: **0 hata**).
+  - Bağımsız olarak `easy_view_home_test.dart:281` (`AÇIK: hesap / ayar öğeleri ve Yardım da büyük düğme`) testinde `panel_kolay_yardim` düğmesi `Offset(200.0, 2017.5)` konumunda olduğu için `Size(400.0, 1800.0)` test ekranının dışına taşıyor; `t.tap` öncesi `ensureVisible` eklenmesi gerekiyor.

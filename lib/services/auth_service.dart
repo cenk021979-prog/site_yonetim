@@ -3483,6 +3483,12 @@ class AuthService extends ChangeNotifier {
   Future<(DoorRuntimeStatus?, String?)> openDoor({
     required int doorId,
     DoorRecord? door,
+  }) =>
+      openDoorWithSource(doorId: doorId, door: door);
+
+  Future<(DoorRuntimeStatus?, String?)> openDoorWithSource({
+    required int doorId,
+    DoorRecord? door,
     String? triggerSource,
   }) async {
     final active = session;
