@@ -89,8 +89,8 @@ Sistem aşağıdaki 3 modun **tamamında** veri kaybetmeden ve kapı erişimini 
 
 | Çalışma Modu | Durum | Kart / NFC & PIN | QR Kod | Mobil Uygulamadan Açma | Geçiş Logları |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Mod 1: Tam Çevrimiçi** | İnternet VAR + Yerel Sunucu AÇIK | Cihaz + Yerel Sunucu anında açar | Yerel Sunucu doğrular (`sendqrcode` → `access:1`), anında açar | Mobil → Uzak Sunucu → (WSS) → Yerel Sunucu → SC500D `opendoor` | SC500D → Yerel DB → Uzak Sunucu (anlık) |
-| **Mod 2: İnternetsiz Yerel Mod** | İnternet YOK + Yerel Sunucu AÇIK | **Kesintisiz çalışır** | **Kesintisiz çalışır** (Yerel SQLite önbelleği veya imzalı offline QR ile) | Aynı yerel Wi-Fi içinden yerel endpoint varsa çalışır; dış internetten ulaşılamaz | SC500D → Yerel DB (`synced=0` kuyruğa alınır); internet gelince Uzak Sunucuya otomatik aktarılır |
+| **Mod 1: Tam Çevrimiçi** | İnternet VAR + Yerel Sunucu AÇIK | Cihaz + Yerel Sunucu anında açar | Yerel Sunucu doğrular (`sendqrcode` → `access:1`), anında açar | Mobil / Kapı NFC Etiketi → Yerel Wi-Fi (`LOCALCTRL v2/v3`) veya Uzak Sunucu (HTTPS/WSS) → SC500D `opendoor` | SC500D → Yerel DB → Uzak Sunucu (anlık) |
+| **Mod 2: İnternetsiz Yerel Mod** | İnternet YOK + Yerel Sunucu AÇIK | **Kesintisiz çalışır** | **Kesintisiz çalışır** (Yerel SQLite önbelleği veya imzalı offline QR ile) | Aynı site Wi-Fi'ında hem uygulama butonu hem **kapıdaki pasif NFC etiketi** (`LOCALCTRL v2/v3`, UDP `8765`) ile çalışır; ne internet ne Wi-Fi varsa uygulama otomatik çevrimdışı TOTP QR ekranına düşer | SC500D → Yerel DB (`synced=0` kuyruğa alınır); internet gelince Uzak Sunucuya otomatik aktarılır |
 | **Mod 3: Tam Bağımsız Mod** | İnternet YOK + Yerel Sunucu KAPALI | **Kesintisiz çalışır** (Kullanıcı & kartlar SC500D hafızasında kayıtlı olduğu için cihaz kendi doğrular) | Online `sendqrcode` cevap alamaz *(bkz. Kural 4.2)* | Çalışmaz | SC500D dahili 1.000.000 log hafızasında saklanır; Yerel Sunucu açıldığında otomatik aktarılır (`nosendlog:0` + `getalllog`) |
 
 ---
@@ -108,7 +108,7 @@ Sistem aşağıdaki 3 modun **tamamında** veri kaybetmeden ve kapı erişimini 
     * **Yeni / boş cihaz değişimi (`devinfo.useduser == 0`):** Yerel SQLite'taki tüm aktif kullanıcıları cihaza otomatik tam senkronizasyonla yükler (arızalı cihaz değişimi ~1 dakika sürer).
   * İnternet kesikken bile kullanıcı aynası Yerel Sunucuda bulunduğu için cihaz kapanıp açıldığında Yerel Sunucudan güncel farkları almaya devam eder.
 * **SC500D Komutları:** `setuserinfo` (`backupnum: 11` = kart, `backupnum: 10` = şifre), `setuserlock` (geçerlilik tarih aralığı `starttime` / `endtime`), `deleteuser` (`backupnum: 13` = kullanıcıyı tamamen sil).
-* **NFC Donanım Notu:** Telefon NFC (HCE) veya 13.56 MHz Mifare kart kullanılacaksa SC500D'nin okuyucu frekansı (125 kHz EM vs 13.56 MHz Mifare) sahada doğrulanmalıdır. Modern akıllı telefonlar güvenlik gereği rastgele NFC UID ürettiği için, telefon ile geçişte birincil yöntem **Mobil Uygulama Butonu (`opendoor`) + Dinamik/İmzalı QR Kod**, fiziksel geçişte **RFID/Mifare Kart/Anahtarlık** olmalıdır.
+* **NFC Donanım Notu:** Modern akıllı telefonlar güvenlik gereği rastgele NFC UID ürettiği ve SC500D ham UID okuduğu için telefonun kart gibi taklit edilerek (HCE) SC500D'ye okutulması **kullanılmaz**. Telefonla NFC üzerinden geçişte ters yön uygulanır: **"Kapıdaki pasif NFC noktasına telefonu dokundur → kapı açılsın"** kuralı (bkz. **Bölüm 4.5**). Fiziksel kart geçişlerinde ise SC500D'nin okuyucu frekansı (125 kHz EM vs 13.56 MHz Mifare) sahada doğrulanıp RFID/Mifare kart/anahtarlık kullanılır.
 
 ### 4.2. QR Kod ile Tetikleme (Çevrimiçi ve İnternetsiz)
 * SC500D bir QR kod okuduğunda Yerel Sunucuya şu mesajı gönderir:
@@ -147,6 +147,39 @@ Sistem aşağıdaki 3 modun **tamamında** veri kaybetmeden ve kapı erişimini 
   * İnternet yoksa üstel geri çekilme (exponential backoff: 5s → 15s → 30s → 60s) ile bekler, internet geldiği anda kaldığı yerden gönderip `synced = 1` işaretler.
 * **Periyodik Uzlaştırma (Reconciliation):** Yerel Sunucu kapalı kaldıktan sonra tekrar açıldığında (Mod 3 → Mod 1/2 geçişi), SC500D'nin otomatik `sendlog` itmesine ek olarak günde en az bir kez veya yeniden bağlanmada `getalllog` (son 24 saat) ile eksik kayıt kontrolü yapılmalıdır.
 
+### 4.5. Pasif NFC Etiketi ile Kapı Açma ("Kapıdaki NFC Noktasına Telefonu Dokundur → Kapı Açılsın")
+
+#### 1. Temel Kural ve Neden Ters Yön?
+* Telefonun kart taklidi yapıp SC500D'ye okutulması (**HCE / sabit UID emülasyonu**) **kullanılmaz**:
+  * Standart SC500D firmware'i yalnızca ham **ISO 14443-3A UID (CSN)** okur; telefonların NFC kontrolcü firmware'i ise gizlilik gereği her dokunuşta rastgele UID (`08 XX XX XX`) üretir ve root olmayan uygulamalar bunu sabitleyemez.
+  * Ayrıca Apple iOS, **Türkiye'de** 3. parti uygulamalara NFC kart taklidi (`CardSession` / HCE) izni vermemektedir.
+* Bunun yerine yön tersine çevrilir: **kapı kasasına / SC500D yanına pilsiz, pasif bir NFC etiketi (`NTAG213` / `NTAG215`)** yapıştırılır ve **telefon bu etiketi okur**. Bu yöntem **Android** ve **iPhone (XS ve üzeri)** cihazlarda ek donanım veya özel Apple/Google izni gerektirmeden çalışır.
+
+#### 2. Etiket Veri Sözleşmesi ve Güvenlik (Sıfır Sır Prensibi)
+* Etiket hiçbir **şifre, token, kullanıcı ID veya yetki taşımaz**. Bu nedenle etiketin kopyalanması güvenlik açığı oluşturmaz; geçiş yetkisi yalnızca kullanıcının telefonundaki oturum, sunucu izni ve yerel anahtar (`user_key` / `local_control_token`) üzerindedir.
+* Standart **NDEF URI** kaydı (iOS Universal Link / Android App Link):
+  ```text
+  https://api.gudeteknoloji.com.tr/nfc/door?s=<site_code>&d=<door_id>&u=<local_uid>
+  ```
+  *(Android için ek NDEF AAR — Android Application Record: `tr.com.gudeteknoloji.siteyonetim`)*
+* Etiket yazılıp doğrulama okuması yapıldıktan sonra **kalıcı salt-okunur (`write-lock` / `makeReadOnly`)** olarak kilitlenmelidir; böylece kötü niyetli kişilerin etiket üzerine sahte bağlantı yazması engellenir.
+
+#### 3. Dokundurma Anı Çalışma Akışı (Öncelik Sırası)
+1. Sakin telefonunu kapıdaki NFC etiketine dokundurur → işletim sistemi uygulamayı doğrudan hedef kapı parametreleriyle (`s`, `d`, `u`) uyandırır.
+2. Uygulama aktif oturumu ve ilgili kapıya erişim yetkisini kontrol eder; yanlışlıkla çift tetiklemeyi önlemek için **3–5 sn debounce** uygular.
+3. **Yol 1 (Birincil Hızlı Yol — İnternet Gerekmez):** Telefon site Wi-Fi ağına bağlıysa `LOCALCTRL v2/v3` (UDP `8765`, Android'de `bindToWifi`) ile Yerel Sunucuya (Bridge) veya SmartKeyPass'a imzalı açma paketi gönderir (~150 ms) → SC500D `opendoor`.
+4. **Yol 2 (İnternet Varsa):** Yerel yol yanıt vermezse veya telefon mobil verideyse mevcut HTTPS kapı açma API'sine gider → Uzak Sunucu → SmartKeyPass (MQTT) veya Bridge (WSS) → `opendoor`.
+5. **Yol 3 (Tam Çevrimdışı Yedek — Ne İnternet Ne Site Wi-Fi Var):** Uygulama hata mesajıyla kullanıcıyı bekletmek yerine **otomatik olarak çevrimdışı 30 sn'lik TOTP QR ekranına** geçer; sakin QR'ı SC500D kamerasına okutup geçer.
+6. Geçiş logları kaynak bazında ayrı etiketlenir: `nfc_tap_local` (yerel Wi-Fi/LOCALCTRL) ve `nfc_tap_remote` (HTTPS/uzak sunucu).
+
+#### 4. İş Akış Aşamaları (6 Aşamalı Uygulama Planı)
+1. **Aşama 1 — Etiket Sözleşmesi ve Domain Doğrulama:** NDEF URI formatını sabitle; sunucuda `/.well-known/assetlinks.json` (Android App Links) ve `/.well-known/apple-app-site-association` (iOS Universal Links) dosyalarını yayınla; uygulama kurulu olmayan telefonda linkin bilgi/indirme sayfasına düşmesini sağla.
+2. **Aşama 2 — Yönetici / Kurulumcu Etiket Yazma Aracı:** Mevcut `lib/services/nfc_card_reader_service.dart` altyapısının yanına yalnızca Yönetici / Süper Kullanıcıya açık *"Kapı NFC Etiketi Yaz"* akışı ekle: kapı seç → NDEF URI (+ Android AAR) yaz → doğrulama okuması yap → kullanıcı onayıyla kalıcı salt-okunur kilitle (`makeReadOnly`).
+3. **Aşama 3 — Mobil Uygulama Deep Link ve Otomatik Tetikleme:** Android `AndroidManifest.xml` (`autoVerify="true"` intent-filter) ve iOS `Info.plist` / Associated Domains yapılandır; uygulama kapalı, arka planda veya ön planda iken gelen NFC linkini yakala; 3–5 sn debounce, `LOCALCTRL v2/v3 → HTTPS → otomatik TOTP QR` düşüş sırası ve titreşim/görsel geri bildirim uygula.
+4. **Aşama 4 — Sunucu ve Bridge Log Desteği:** Mevcut kapı açma API ucuna geriye uyumlu opsiyonel `trigger_source: "nfc_tap"` alanı ekle; bridge yerel açma loglarında `sc500_nfc_tap_local` / `sc500_nfc_tap_remote` ayrımını kaydet.
+5. **Aşama 5 — Saha Fiziksel Montaj Standardı:** Metal kapı kasaları için **Anti-Metal (on-metal) `NTAG213` / `NTAG215`** etiket kullan; RF alan çakışmasını önlemek için etiketi SC500D'nin kendi 13.56 MHz RFID okuyucu bobininden **en az 5–8 cm uzağa** monte et; üzerine belirgin *"Telefonu Dokundur (NFC)"* işareti koy.
+6. **Aşama 6 — Saha Kabul Testleri:** Android (ekran açık; uygulama kapalı/arka planda/ön planda), iPhone XS+ (arka plan etiket okuma), Mod 1 (internet var), Mod 2 (internet kesik + site Wi-Fi), Tam Çevrimdışı (Wi-Fi ve mobil veri kapalı → TOTP QR ekranına otomatik geçiş), yetkisiz kullanıcı reddi ve kopyalanmış etiket reddi testlerini geçirip `SAHA_KONTROL_LISTESI.md` dosyasına işle.
+
 ---
 
 ## 5. Güvenlik, Ağ ve İşletim Kuralları
@@ -167,7 +200,9 @@ Sistem aşağıdaki 3 modun **tamamında** veri kaybetmeden ve kapı erişimini 
   * SC500D WebSocket sunucusunda **sunucu taraflı ping'i kapat** (`ping_interval=None`) ve JSON trailing comma temizliği yap.
   * Yetkili kullanıcı ve kart/NFC verilerini mutlaka SC500D hafızasına (`setuserinfo`) senkronize et ki Yerel Sunucu kapansa bile kart/PIN çalışmaya devam etsin.
   * SC500D'yi, mevcut ESP32-C3 ve ANPR plaka tanıma sistemiyle ortak bir `DoorController` / `AccessEvent` arayüzü arkasına soyutla.
+  * Telefonla NFC geçişi için kapıya pasif **NTAG213/215** etiket (sıfır sır, NDEF URI, salt-okunur kilitli) + telefon okuma (`LOCALCTRL v2/v3 → HTTPS → TOTP QR`) akışını kullan (Bölüm 4.5).
 * **YAPMA (DON'T):**
+  * SC500D'ye telefonu kart gibi okutmaya (HCE / sabit UID taklidi) çalışma — SC500D ham UID okur, telefon rastgele UID üretir ve Apple iOS Türkiye'de HCE'ye izin vermez.
   * SC500D'ye özel Linux firmware yazmaya veya orijinal firmware'i değiştirmeye çalışma.
   * SC500D'yi doğrudan uzak sunucuya (`api.gudeteknoloji.com.tr`) bağlayıp Yerel Sunucuyu devreden çıkarma (internet kesilince QR ve yerel kontrol bozulur).
   * Eski 32-bit Windows `FP_CLOCK.ocx` (port `5005`) kütüphanesini ana üretim protokolü olarak kullanma (canlı QR akışı desteklemez ve Windows/x86 bağımlıdır).
