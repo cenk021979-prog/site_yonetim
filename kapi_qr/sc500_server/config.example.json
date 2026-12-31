@@ -26,5 +26,7 @@
   "reconcile_on_connect": true,
   "device_cmd_timeout_sec": 10.0,
   "local_api_key": "",
-  "cors_allowed_origins": "*"
+  "cors_allowed_origins": "*",
+  "local_ctrl_enabled": true,
+  "local_ctrl_port": 8765
 }

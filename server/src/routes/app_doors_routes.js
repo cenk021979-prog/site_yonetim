@@ -35,6 +35,7 @@ import {
 } from '../services/geofence_service.js';
 import { auditLog, mapDoorRow } from '../utils/helpers.js';
 import { isDoorModuleDisabled, moduleFieldOf } from '../modules/door_guard.js';
+import { getSc500LocalControlForDoor } from '../modules/sc500_access_service.js';
 
 export const appDoorsRouter = express.Router();
 
@@ -134,6 +135,27 @@ appDoorsRouter.get('/app/doors/:id/status', authRequired, async (req, res) => {
       return res.status(404).json({ error: 'Kapi bulunamadi.' });
     }
     if (!door.assigned_device_uid) {
+      const sc500 = await getSc500LocalControlForDoor({
+        siteCode: Number(door.site_code),
+        doorId: Number(door.id),
+        allowLocal: isDoorChannelAllowed({ door, channel: 'local', authUser: req.authUser }),
+      });
+      if (sc500) {
+        return res.status(200).json({
+          door: mapDoorRow(door),
+          device_status: {
+            device_uid: sc500.device_uid,
+            mqtt_connected: false,
+            local_ip: sc500.local_ip,
+            local_control_port: 8765,
+            local_control_available: sc500.local_control.available,
+            online: sc500.online,
+            hw: 'sc500d',
+            last_seen_at: sc500.last_seen_at,
+            local_control: sc500.local_control,
+          },
+        });
+      }
       return res.status(409).json({ error: 'Bu kapiya cihaz atanmamis.' });
     }
 

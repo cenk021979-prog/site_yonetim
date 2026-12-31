@@ -763,3 +763,105 @@ export async function getMySc500Credentials(
   }
   return { items };
 }
+
+// --- F4: Kapı Durumu Yerel Kontrol Yedeği & Token Döndürme Kancası ---
+
+const SC500_ONLINE_WINDOW_MS = 180 * 1000;
+
+function isFreshTimestamp(value, nowMs = Date.now(), windowMs = SC500_ONLINE_WINDOW_MS) {
+  if (!value) return false;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return false;
+  return (nowMs - d.getTime()) <= windowMs;
+}
+
+export async function getSc500LocalControlForDoor(
+  { siteCode, doorId, allowLocal = true },
+  db = pool,
+  { isPlatformActive = isModuleActiveOnPlatform, nowMs = Date.now() } = {},
+) {
+  const sc = Number(siteCode);
+  const did = Number(doorId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(did) || did <= 0) {
+    return null;
+  }
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return null;
+  }
+
+  const res = await db.query(
+    `SELECT bd.device_sn, bd.local_uid, bd.local_ip, bd.local_control_token_enc, bd.last_seen_at,
+            b.last_seen_at AS bridge_last_seen_at
+       FROM sc500_bridge_devices bd
+       INNER JOIN sc500_bridges b ON b.id = bd.bridge_id
+       INNER JOIN site_modules sm ON sm.site_code = bd.site_code AND sm.module_code = $3 AND sm.enabled = TRUE
+      WHERE bd.site_code = $1
+        AND bd.door_id = $2
+        AND bd.is_active = TRUE
+        AND b.is_active = TRUE
+      ORDER BY bd.last_seen_at DESC NULLS LAST, bd.id ASC
+      LIMIT 1`,
+    [sc, did, SC500_ACCESS_MODULE],
+  );
+  const row = res.rows?.[0];
+  if (!row) {
+    return null;
+  }
+
+  const token = allowLocal === true ? safeDecrypt(row.local_control_token_enc) : null;
+  const online = isFreshTimestamp(row.bridge_last_seen_at, nowMs)
+    && isFreshTimestamp(row.last_seen_at, nowMs);
+  const localIp = row.local_ip ?? null;
+
+  return {
+    device_uid: row.local_uid,
+    device_sn: row.device_sn,
+    hw: 'sc500d',
+    online,
+    local_ip: localIp,
+    last_seen_at: isoOrNull(row.last_seen_at),
+    local_control: {
+      token,
+      ip: localIp,
+      port: 8765,
+      available: allowLocal === true && Boolean(token),
+    },
+  };
+}
+
+export async function rotateSc500TokensForSite(
+  { siteCode, reason },
+  db = pool,
+  { isPlatformActive = isModuleActiveOnPlatform } = {},
+) {
+  const code = Number(siteCode);
+  if (!Number.isSafeInteger(code) || code <= 0) {
+    return 0;
+  }
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return 0;
+  }
+  const devRes = await db.query(
+    `SELECT id
+       FROM sc500_bridge_devices
+      WHERE site_code = $1
+        AND is_active = TRUE`,
+    [code],
+  );
+  const rows = devRes.rows ?? [];
+  if (rows.length === 0) {
+    return 0;
+  }
+  for (const row of rows) {
+    const tokenEnc = encryptSc500Secret(randomBytes(24).toString('hex'));
+    await db.query(
+      `UPDATE sc500_bridge_devices
+          SET local_control_token_enc = $2,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [Number(row.id), tokenEnc],
+    );
+  }
+  console.info('[sc500] Site local_control_token döndürüldü:', { siteCode: code, count: rows.length, reason });
+  return rows.length;
+}

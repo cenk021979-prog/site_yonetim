@@ -63,19 +63,25 @@ export async function rotateTokensForSite({ siteCode, reason, throwOnError = fal
   if (!Number.isSafeInteger(code) || code <= 0) {
     return 0;
   }
+  let rotatedCount = 0;
   try {
     const { deviceIdsForSite, rotateLocalControlTokensForDeviceIds } = await loadDeviceService();
     const deviceIds = normalizeDeviceIdList(await deviceIdsForSite(code));
-    if (deviceIds.length === 0) {
-      return 0;
+    if (deviceIds.length > 0) {
+      const rotated = await rotateLocalControlTokensForDeviceIds(deviceIds, reason);
+      rotatedCount = Array.isArray(rotated) ? rotated.length : 0;
     }
-    const rotated = await rotateLocalControlTokensForDeviceIds(deviceIds, reason);
-    return Array.isArray(rotated) ? rotated.length : 0;
   } catch (error) {
     console.error('[LocalToken] Site token döndürme başarısız:', reason, error?.code || error?.name || 'error');
     if (throwOnError) {
       throw error;
     }
-    return 0;
   }
+  try {
+    const { rotateSc500TokensForSite } = await import('../modules/sc500_access_service.js');
+    await rotateSc500TokensForSite({ siteCode: code, reason });
+  } catch (sc500Error) {
+    console.error('[LocalToken] SC500D site token döndürme başarısız:', reason, sc500Error?.code || sc500Error?.name || 'error');
+  }
+  return rotatedCount;
 }

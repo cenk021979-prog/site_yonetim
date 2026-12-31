@@ -24,7 +24,13 @@ import {
   notifyBridgeWake,
   waitForBridgeCommands,
 } from '../src/modules/sc500_access_commands.js';
-import { getMySc500Credentials, ingestEventsBatch, syncBridgeCredentials } from '../src/modules/sc500_access_service.js';
+import {
+  getMySc500Credentials,
+  getSc500LocalControlForDoor,
+  ingestEventsBatch,
+  rotateSc500TokensForSite,
+  syncBridgeCredentials,
+} from '../src/modules/sc500_access_service.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -315,5 +321,94 @@ describe('F3: GQ1 TOTP QR cross-language vectors & credentials API', () => {
     assert.equal(res.items[0].format, 'GQ1');
     assert.equal(res.items[0].enrollid, 101);
     assert.deepEqual(res.items[0].doors, [{ door_id: 5, door_name: 'Ana Kapı', local_uid: 'SC500D_R11033' }]);
+  });
+});
+
+describe('F4: getSc500LocalControlForDoor & rotateSc500TokensForSite', () => {
+  it('getSc500LocalControlForDoor returns null when platform module is inactive', async () => {
+    const res = await getSc500LocalControlForDoor(
+      { siteCode: 1001, doorId: 5 },
+      { query: async () => { throw new Error('must not query db'); } },
+      { isPlatformActive: async () => false },
+    );
+    assert.equal(res, null);
+  });
+
+  it('getSc500LocalControlForDoor decrypts token when allowLocal=true and suppresses when false', async () => {
+    const rawToken = 'f4testtoken0123456789abcdef0123456789abcdef012345';
+    const enc = encryptSc500Secret(rawToken);
+    const nowMs = Date.parse('2026-12-31T10:00:00Z');
+    const fakeDb = {
+      query: async () => ({
+        rows: [{
+          device_sn: 'SC500D R11033',
+          local_uid: 'SC500D_R11033',
+          local_ip: '192.168.1.112',
+          local_control_token_enc: enc,
+          last_seen_at: new Date(nowMs - 30_000),
+          bridge_last_seen_at: new Date(nowMs - 20_000),
+        }],
+      }),
+    };
+
+    const allowed = await getSc500LocalControlForDoor(
+      { siteCode: 1001, doorId: 5, allowLocal: true },
+      fakeDb,
+      { isPlatformActive: async () => true, nowMs },
+    );
+    assert.equal(allowed.device_uid, 'SC500D_R11033');
+    assert.equal(allowed.hw, 'sc500d');
+    assert.equal(allowed.online, true);
+    assert.deepEqual(allowed.local_control, {
+      token: rawToken,
+      ip: '192.168.1.112',
+      port: 8765,
+      available: true,
+    });
+
+    const denied = await getSc500LocalControlForDoor(
+      { siteCode: 1001, doorId: 5, allowLocal: false },
+      fakeDb,
+      { isPlatformActive: async () => true, nowMs },
+    );
+    assert.deepEqual(denied.local_control, {
+      token: null,
+      ip: '192.168.1.112',
+      port: 8765,
+      available: false,
+    });
+  });
+
+  it('rotateSc500TokensForSite returns 0 when inactive and rotates each active device when active', async () => {
+    const inactiveCount = await rotateSc500TokensForSite(
+      { siteCode: 1001, reason: 'member_removed' },
+      { query: async () => { throw new Error('must not query db'); } },
+      { isPlatformActive: async () => false },
+    );
+    assert.equal(inactiveCount, 0);
+
+    const updates = [];
+    const fakeDb = {
+      query: async (sql, params) => {
+        if (sql.includes('SELECT id')) {
+          return { rows: [{ id: 10 }, { id: 20 }] };
+        }
+        if (sql.includes('UPDATE sc500_bridge_devices')) {
+          updates.push({ id: params[0], tokenEnc: params[1] });
+          return { rowCount: 1, rows: [] };
+        }
+        return { rows: [] };
+      },
+    };
+    const count = await rotateSc500TokensForSite(
+      { siteCode: 1001, reason: 'member_removed' },
+      fakeDb,
+      { isPlatformActive: async () => true },
+    );
+    assert.equal(count, 2);
+    assert.equal(updates.length, 2);
+    assert.ok(updates[0].tokenEnc.startsWith('v1:'));
+    assert.ok(updates[1].tokenEnc.startsWith('v1:'));
+    assert.notEqual(updates[0].tokenEnc, updates[1].tokenEnc);
   });
 });
