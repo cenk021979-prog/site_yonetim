@@ -1,6 +1,7 @@
 import asyncio
 import json
 import shutil
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +40,37 @@ def _parse_iso_utc(value: str | None) -> Optional[datetime]:
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
+
+
+def _strip_ip_port(value: str | None) -> Optional[str]:
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if ":" in raw and raw.count(":") == 1:
+        raw = raw.rsplit(":", 1)[0].strip()
+    return raw or None
+
+
+def _detect_bridge_lan_ip(peer_hint: str | None = None) -> Optional[str]:
+    hint = _strip_ip_port(peer_hint)
+    targets = []
+    if hint:
+        targets.append(hint)
+    targets.extend(["192.168.1.1", "10.0.0.1"])
+    for target in targets:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((target, 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127.") and not ip.startswith("0."):
+                return ip
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return None
 
 
 def _compute_clock_skew_sec(device_time_str: str | None) -> Optional[float]:
@@ -304,11 +336,13 @@ class RemoteCloudBridge:
         devices_payload = []
         for dev in self.storage.list_devices():
             devinfo = dev.get("devinfo") or {}
+            is_online = dev["sn"] in self.sc500.sessions
+            bridge_lan_ip = _detect_bridge_lan_ip(dev.get("last_ip"))
             devices_payload.append(
                 {
                     "sn": dev["sn"],
-                    "online": bool(dev.get("online")),
-                    "local_ip": dev.get("last_ip") or None,
+                    "online": is_online,
+                    "local_ip": bridge_lan_ip,
                     "clock_skew_sec": _compute_clock_skew_sec(devinfo.get("time")),
                 }
             )

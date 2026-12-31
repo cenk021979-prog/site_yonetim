@@ -774,7 +774,8 @@ class SC500WebSocketManager:
                         devinfo=devinfo,
                     )
                     self.sessions[sn] = session
-                    self.storage.upsert_device(sn, peer_ip, online=1, devinfo=devinfo)
+                    peer_host = str(peer_ip or "").rsplit(":", 1)[0].strip() or str(peer_ip or "")
+                    self.storage.upsert_device(sn, peer_host, online=1, devinfo=devinfo)
                     self.storage.record_event(
                         sn=sn,
                         kind="reg",

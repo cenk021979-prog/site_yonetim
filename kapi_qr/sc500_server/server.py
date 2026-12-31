@@ -12,6 +12,7 @@ from storage import BridgeStorage
 async def run_bridge():
     cfg = load_config()
     storage = BridgeStorage(cfg.db_path)
+    storage.mark_all_devices_offline()
     sc500_mgr = SC500WebSocketManager(cfg, storage)
     local_ctrl = LocalCtrlV2Server(cfg, storage, sc500_mgr)
     remote_bridge = RemoteCloudBridge(cfg, storage, sc500_mgr)
@@ -33,6 +34,7 @@ async def run_bridge():
         dashboard.stop()
         await local_ctrl.stop()
         await sc500_mgr.stop()
+        storage.mark_all_devices_offline()
         storage.close()
 
 

@@ -15,7 +15,7 @@ import segno
 
 from config import BridgeConfig, save_config
 from log_redact import mask_secret_preview
-from qr_auth import generate_signed_offline_qr, generate_totp_qr
+from qr_auth import generate_gq1_qr, generate_signed_offline_qr, generate_totp_qr
 from remote_bridge import RemoteCloudBridge
 from sc500_ws import SC500WebSocketManager
 from storage import BridgeStorage, now_str
@@ -84,6 +84,24 @@ class DashboardServer:
         if not (getattr(self.cfg, "allowed_devices", None) or []):
             warnings.append("allowed_devices listesi bos; tum SC500D seri numaralari kabul ediliyor.")
         return warnings
+
+    def _generate_user_totp(self, enrollid: int, user: dict | None = None) -> dict:
+        u = user if user is not None else self.storage.get_user_by_id(enrollid)
+        site_code = (
+            self.storage.get_setting("remote_site_code", "")
+            or str(self.cfg.site_code or "")
+            or str(self.cfg.site_id or "")
+        ).strip()
+        secret = str((u or {}).get("totp_secret") or "").strip()
+        if u and not u.get("deleted") and secret and site_code.isdigit():
+            return {
+                **generate_gq1_qr(int(site_code), enrollid, secret, period=30),
+                "format": "GQ1",
+            }
+        return {
+            **generate_totp_qr(enrollid, self.cfg.offline_qr_secret, self.cfg.offline_qr_prefix, period=30),
+            "format": "LEGACY",
+        }
 
     def start(self):
         parent = self
@@ -391,7 +409,7 @@ class DashboardServer:
                     events = parent.storage.get_user_events(eid, limit=25)
                     stats = parent.storage.get_user_access_stats().get(eid, {"count": 0, "last_at": ""})
                     u_out = parent._serialize_user(u, stats)
-                    totp = generate_totp_qr(eid, parent.cfg.offline_qr_secret, parent.cfg.offline_qr_prefix, period=30)
+                    totp = parent._generate_user_totp(eid, u)
                     self._send_json(
                         200,
                         {
@@ -408,7 +426,7 @@ class DashboardServer:
                     if not eid:
                         self._send_json(400, {"ok": False, "error": "enrollid gerekli"})
                         return
-                    totp = generate_totp_qr(eid, parent.cfg.offline_qr_secret, parent.cfg.offline_qr_prefix, period=30)
+                    totp = parent._generate_user_totp(eid)
                     self._send_json(200, {"ok": True, **totp})
 
                 elif parsed.path == "/api/events/export.csv":

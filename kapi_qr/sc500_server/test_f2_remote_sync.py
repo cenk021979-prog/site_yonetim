@@ -336,6 +336,33 @@ async def run_async_tests(tmp: Path):
             dash._httpd.shutdown()
             dash._httpd.server_close()
         print("[PASS] F2 Test 6: Heartbeat clock skew + dashboard 403 REMOTE_MANAGED guard")
+
+        # Test 7: Live session online truth + clean local_ip (no :port) + mark_all_devices_offline
+        fake.heartbeats.clear()
+        saved_session = mgr.sessions.pop("SC500D R11033", None)
+        storage.upsert_device("SC500D R11033", "192.168.1.112:51204", 1, {"time": dev_time})
+        try:
+            await bridge.send_heartbeat_once()
+            hb_off = [d for d in fake.heartbeats[-1]["devices"] if d["sn"] == "SC500D R11033"][0]
+            assert hb_off["online"] is False, f"expected offline when not in mgr.sessions, got {hb_off}"
+            assert hb_off["local_ip"] is None or ":" not in hb_off["local_ip"], f"unexpected port in local_ip: {hb_off}"
+
+            mgr.sessions["SC500D R11033"] = saved_session if saved_session is not None else object()
+            await bridge.send_heartbeat_once()
+            hb_on = [d for d in fake.heartbeats[-1]["devices"] if d["sn"] == "SC500D R11033"][0]
+            assert hb_on["online"] is True, f"expected online when in mgr.sessions, got {hb_on}"
+            assert hb_on["local_ip"] is None or ":" not in hb_on["local_ip"], f"unexpected port in local_ip: {hb_on}"
+        finally:
+            if saved_session is not None:
+                mgr.sessions["SC500D R11033"] = saved_session
+            else:
+                mgr.sessions.pop("SC500D R11033", None)
+
+        reset_count = storage.mark_all_devices_offline()
+        assert reset_count >= 1
+        dev_after = [d for d in storage.list_devices() if d["sn"] == "SC500D R11033"][0]
+        assert dev_after["online"] == 0
+        print("[PASS] F2 Test 7: Heartbeat live online truth + clean local_ip + mark_all_devices_offline")
     finally:
         storage.close()
         fake.close()
@@ -347,7 +374,7 @@ def main():
         test_1_dpapi_and_config_migration(tmp)
         test_2_card_format_conversions()
         asyncio.run(run_async_tests(tmp))
-    print("\nALL 6 F2 REMOTE SYNC TESTS PASSED!")
+    print("\nALL 7 F2 REMOTE SYNC TESTS PASSED!")
 
 
 if __name__ == "__main__":

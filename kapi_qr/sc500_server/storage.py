@@ -279,6 +279,12 @@ class BridgeStorage:
             )
             self.conn.commit()
 
+    def mark_all_devices_offline(self) -> int:
+        with self.lock:
+            cur = self.conn.execute("UPDATE devices SET online=0 WHERE online!=0")
+            self.conn.commit()
+            return cur.rowcount or 0
+
     def set_device_synced_version(self, sn: str, version: int):
         with self.lock:
             self.conn.execute(
