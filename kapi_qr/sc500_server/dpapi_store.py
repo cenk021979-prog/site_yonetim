@@ -7,6 +7,7 @@ from ctypes import wintypes
 
 DPAPI_PREFIX = "dpapi:"
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
+CRYPTPROTECT_LOCAL_MACHINE = 0x04
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -20,9 +21,11 @@ def is_dpapi_supported() -> bool:
     return sys.platform == "win32"
 
 
-def protect_secret(plain: str) -> str:
-    """Encrypts a plaintext secret with Windows DPAPI (CurrentUser scope).
+def protect_secret(plain: str, machine_scope: bool = True) -> str:
+    """Encrypts a plaintext secret with Windows DPAPI.
 
+    Uses LocalMachine scope by default so both interactive setup and Windows
+    services (NSSM LocalSystem / Task Scheduler SYSTEM) can decrypt config.json.
     Empty values or values already prefixed with 'dpapi:' are returned unchanged.
     On non-Windows platforms returns the input unchanged.
     """
@@ -37,6 +40,7 @@ def protect_secret(plain: str) -> str:
     in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
     out_blob = _DATA_BLOB()
 
+    flags = CRYPTPROTECT_UI_FORBIDDEN | (CRYPTPROTECT_LOCAL_MACHINE if machine_scope else 0)
     crypt32 = ctypes.windll.crypt32
     kernel32 = ctypes.windll.kernel32
     ok = crypt32.CryptProtectData(
@@ -45,7 +49,7 @@ def protect_secret(plain: str) -> str:
         None,
         None,
         None,
-        CRYPTPROTECT_UI_FORBIDDEN,
+        flags,
         ctypes.byref(out_blob),
     )
     if not ok:

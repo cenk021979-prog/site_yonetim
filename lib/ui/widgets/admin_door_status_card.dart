@@ -14,8 +14,10 @@ import '../design/skeleton.dart';
 import '../design/status_chip.dart';
 import '../design/tokens.dart';
 import '../helpers/ui_helpers.dart';
+import '../views/nfc_door_tag_writer_view.dart';
 import 'door_logs_accordion.dart';
 import 'dynamic_qr_pass_modal.dart';
+import 'resident_door_actions.dart';
 import 'voice_live_banner.dart';
 
 class AdminDoorStatusCard extends StatefulWidget {
@@ -184,9 +186,9 @@ class _AdminDoorStatusCardState extends State<AdminDoorStatusCard> {
                   DropdownMenuItem<int>(
                     value: door.id,
                     child: Text(
-                      door.assignedDeviceUid == null
+                      !door.hasAnyDevice
                           ? '${door.doorName} (Cihaz yok)'
-                          : '${door.doorName} • ${door.hardwareBadgeText} (${door.assignedDeviceUid})',
+                          : '${door.doorName} • ${door.hardwareBadgeText} (${door.effectiveDeviceUid})',
                       overflow: TextOverflow.ellipsis,
                       maxLines: 1,
                       style: itemStyle,
@@ -237,15 +239,14 @@ class _AdminDoorStatusCardState extends State<AdminDoorStatusCard> {
       );
     }
 
-    if (door.assignedDeviceUid == null || door.assignedDeviceUid!.trim().isEmpty) {
+    if (!door.hasAnyDevice) {
       return const InlineNotice(
         message: 'Bu kapıya henüz cihaz atanmamış. Kapı açma komutu aktif olmaz.',
       );
     }
 
-    final isDeviceAssigned = door.assignedDeviceUid != null &&
-        door.assignedDeviceUid!.trim().isNotEmpty;
-    final isCloudOnline = widget.runtimeStatus?.mqttConnected == true;
+    final isDeviceAssigned = door.hasAnyDevice;
+    final isCloudOnline = widget.runtimeStatus?.isCloudOnline == true;
     final isLocalOnline = !isCloudOnline && widget.canTryLocalDoorOpen;
     final isMqttBridgeConnected = widget.runtimeStatus?.mqttBridgeConnected == true;
 
@@ -360,8 +361,8 @@ class _AdminDoorStatusCardState extends State<AdminDoorStatusCard> {
             ),
             child: Column(
               children: [
-                _buildDetailRow(context, 'Cihaz UID', door.assignedDeviceUid ?? '-'),
-                if (door.hasDevice) ...[
+                _buildDetailRow(context, 'Cihaz UID', door.effectiveDeviceUid ?? '-'),
+                if (door.hasAnyDevice) ...[
                   _buildDetailRow(context, 'Donanım Modeli', door.hardwareModelTitle),
                   _buildDetailRow(context, 'Donanım Hedefi', door.hardwareBadgeText),
                 ],
@@ -450,6 +451,42 @@ class _AdminDoorStatusCardState extends State<AdminDoorStatusCard> {
                 builder: (ctx) => DynamicQrPassModal(
                   door: door,
                   authService: widget.authService,
+                ),
+              );
+            },
+          ),
+        ],
+
+        if (door.hasSc500Device && widget.authService != null) ...[
+          const SizedBox(height: AppSpace.md),
+          PrimaryActionButton(
+            label: '📲 SC500D Çevrimdışı QR Göster',
+            icon: Icons.qr_code_rounded,
+            variant: AppButtonVariant.tonal,
+            tone: AppTone.success,
+            onPressed: () => ResidentDoorActions.showSc500OfflineQr(
+              context,
+              door: door,
+              authService: widget.authService,
+            ),
+          ),
+        ],
+        if ((widget.session.role == UserRole.superUser ||
+                widget.session.role == UserRole.siteManager) &&
+            widget.doors.isNotEmpty) ...[
+          const SizedBox(height: AppSpace.md),
+          PrimaryActionButton(
+            label: 'Kapı NFC Etiketi Yaz',
+            icon: Icons.nfc_rounded,
+            variant: AppButtonVariant.tonal,
+            tone: AppTone.info,
+            onPressed: () {
+              Navigator.of(context).push<void>(
+                MaterialPageRoute<void>(
+                  builder: (_) => NfcDoorTagWriterView(
+                    userRole: widget.session.role,
+                    doors: widget.doors,
+                  ),
                 ),
               );
             },

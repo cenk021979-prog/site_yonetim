@@ -95,7 +95,14 @@ export function renderLogsAndConsole(state) {
     rows
       .map((e) => {
         const cls = e.access === 1 ? "ok" : e.access === 0 ? "deny" : "info";
-        const syncB = e.synced ? '<span class="badge ok">Senkron</span>' : '<span class="badge warn">Kuyrukta</span>';
+        const syncB =
+          e.synced === 1 || e.synced === true
+            ? '<span class="badge ok">Senkron</span>'
+            : e.synced === -1
+              ? '<span class="badge info">Yerel</span>'
+              : e.synced === -2
+                ? '<span class="badge deny">Hata</span>'
+                : '<span class="badge warn">Kuyrukta</span>';
         const photo = e.photo_path
           ? `<button class="btn btn-ghost btn-sm" data-photo="/photos/${encodeURIComponent(e.photo_path)}" data-caption="${escapeHtml(e.event_time)}">Görüntüle</button>`
           : '<span style="color:var(--muted)">—</span>';

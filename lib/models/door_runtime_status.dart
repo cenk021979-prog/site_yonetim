@@ -22,6 +22,8 @@ class DoorRuntimeStatus {
     required this.localControlAvailable,
     required this.lastEvent,
     required this.lastSeenAt,
+    this.online,
+    this.hw,
   });
 
   final DoorRecord door;
@@ -44,6 +46,10 @@ class DoorRuntimeStatus {
   final bool localControlAvailable;
   final String? lastEvent;
   final DateTime? lastSeenAt;
+  final bool? online;
+  final String? hw;
+
+  bool get isCloudOnline => mqttConnected || (hw == 'sc500d' && online == true);
 
   /// Alan alan değer eşitliği (kapı kaydı dahil). `==` BİLEREK değiştirilmedi; yoklama sonucu
   /// ekrandakiyle aynıysa arayüzü gereksiz yeniden kurmamak için kullanılır.
@@ -72,6 +78,8 @@ class DoorRuntimeStatus {
         localControlAvailable,
         lastEvent,
         lastSeenAt,
+        online,
+        hw,
       );
 
   String get displayOtaStatus {
@@ -92,9 +100,11 @@ class DoorRuntimeStatus {
 
   bool get commandEnabled =>
       (mqttBridgeConnected && mqttConnected) ||
+      (hw == 'sc500d' && online == true) ||
       (localControlAvailable &&
-          (localControlToken ?? '').isNotEmpty &&
-          (localIp ?? '').isNotEmpty);
+          ((localControlToken ?? '').isNotEmpty ||
+              ((localControlUserKey ?? '').isNotEmpty &&
+                  (localControlUserCode ?? 0) > 0)));
 
   factory DoorRuntimeStatus.fromJson(Map<String, dynamic> json) {
     final status = json['device_status'] as Map<String, dynamic>? ?? {};
@@ -128,6 +138,8 @@ class DoorRuntimeStatus {
       lastSeenAt: status['last_seen_at'] == null
           ? null
           : DateTime.tryParse(status['last_seen_at'] as String),
+      online: status['online'] as bool?,
+      hw: status['hw'] as String?,
     );
   }
 
@@ -155,6 +167,8 @@ class DoorRuntimeStatus {
       localControlAvailable: false,
       lastEvent: lastEvent,
       lastSeenAt: lastSeenAt,
+      online: false,
+      hw: hw,
     );
   }
 }

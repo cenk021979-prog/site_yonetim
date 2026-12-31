@@ -278,6 +278,8 @@ void main() {
 
       final help = find.byKey(const ValueKey<String>('panel_kolay_yardim'));
       expect(help, findsOneWidget);
+      await t.ensureVisible(help);
+      await t.pumpAndSettle();
       await t.tap(help);
       await t.pump();
       expect(helpTaps, 1);

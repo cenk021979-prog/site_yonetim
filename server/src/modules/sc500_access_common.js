@@ -41,12 +41,16 @@ export const accountDeleted = () => new PlatformError(401, 'ACCOUNT_DELETED', 'B
 
 // --- AES-256-GCM Şifreleme (TOTP sırrı ve yerel kontrol token'ı) ---
 
+function sc500CipherKeyFrom(secret) {
+  return createHash('sha256').update(`sc500-secret-v1:${secret}`).digest();
+}
+
 function sc500CipherKey() {
   const secret = process.env.SC500_SECRET_KEY || process.env.JWT_SECRET || '';
   if (!secret) {
     throw new Error('SC500 şifrelemesi için SC500_SECRET_KEY veya JWT_SECRET gerekli.');
   }
-  return createHash('sha256').update(`sc500-secret-v1:${secret}`).digest();
+  return sc500CipherKeyFrom(secret);
 }
 
 export function encryptSc500Secret(plain) {
@@ -66,10 +70,32 @@ export function decryptSc500Secret(stored) {
     throw new Error('Desteklenmeyen SC500 şifreli veri biçimi.');
   }
   const [, ivB64, tagB64, dataB64] = parts;
-  const decipher = createDecipheriv('aes-256-gcm', sc500CipherKey(), Buffer.from(ivB64, 'base64'));
-  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-  const plain = Buffer.concat([decipher.update(Buffer.from(dataB64, 'base64')), decipher.final()]);
-  return plain.toString('utf8');
+  const iv = Buffer.from(ivB64, 'base64');
+  const tag = Buffer.from(tagB64, 'base64');
+  const enc = Buffer.from(dataB64, 'base64');
+
+  const tryDecrypt = (key) => {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+  };
+
+  try {
+    return tryDecrypt(sc500CipherKey());
+  } catch (primaryErr) {
+    const previous = String(process.env.SC500_SECRET_KEY_PREVIOUS || '').trim();
+    if (!previous) {
+      throw primaryErr;
+    }
+    for (const candidate of previous.split(',').map((s) => s.trim()).filter(Boolean)) {
+      try {
+        return tryDecrypt(sc500CipherKeyFrom(candidate));
+      } catch {
+        // try next candidate
+      }
+    }
+    throw primaryErr;
+  }
 }
 
 // --- Köprü Anahtarı Üretimi ve Doğrulaması ---
@@ -206,8 +232,25 @@ export function parseEnrollmentBody(body = {}) {
   const displayName = typeof body.display_name === 'string' && body.display_name.trim()
     ? body.display_name.trim().slice(0, 80)
     : null;
-  const validFrom = parseIsoOrNull(body.valid_from) || new Date().toISOString();
-  const validTo = parseIsoOrNull(body.valid_to);
+  let validFrom = new Date().toISOString();
+  if (body.valid_from !== undefined && body.valid_from !== null && String(body.valid_from).trim() !== '') {
+    const parsedFrom = parseIsoOrNull(body.valid_from);
+    if (!parsedFrom) {
+      throw invalidField('valid_from geçerli bir ISO-8601 tarih olmalıdır.');
+    }
+    validFrom = parsedFrom;
+  }
+  let validTo = null;
+  if (body.valid_to !== undefined && body.valid_to !== null && String(body.valid_to).trim() !== '') {
+    const parsedTo = parseIsoOrNull(body.valid_to);
+    if (!parsedTo) {
+      throw invalidField('valid_to geçerli bir ISO-8601 tarih olmalıdır.');
+    }
+    validTo = parsedTo;
+  }
+  if (validTo !== null && Date.parse(validTo) <= Date.parse(validFrom)) {
+    throw invalidField('valid_to, valid_from tarihinden sonra olmalıdır.');
+  }
   let maxUses = null;
   if (body.max_uses !== undefined && body.max_uses !== null && body.max_uses !== '') {
     const parsed = Number(body.max_uses);
@@ -271,7 +314,7 @@ export function parseBatchEventsBody(body = {}) {
     const pcReceivedAt = parseIsoOrNull(item.pc_received_at);
     const enrollid = Number.isSafeInteger(Number(item.enrollid)) && Number(item.enrollid) > 0 ? Number(item.enrollid) : null;
     const userCode = Number.isSafeInteger(Number(item.user_code)) && Number(item.user_code) > 0 ? Number(item.user_code) : null;
-    const access = Number(item.access) === 0 ? 0 : 1;
+    const access = (item.access === 1 || item.access === true || item.access === '1') ? 1 : 0;
     const source = typeof item.source === 'string' && item.source.trim() ? item.source.trim().toLowerCase().slice(0, 40) : null;
     const detail = item.detail && typeof item.detail === 'object' && !Array.isArray(item.detail)
       ? item.detail

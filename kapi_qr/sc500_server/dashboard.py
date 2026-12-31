@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import segno
 
 from config import BridgeConfig, save_config
-from log_redact import mask_secret_preview
+from log_redact import mask_card, mask_secret_preview
 from qr_auth import generate_gq1_qr, generate_signed_offline_qr, generate_totp_qr
 from remote_bridge import RemoteCloudBridge
 from sc500_ws import SC500WebSocketManager
@@ -55,14 +55,26 @@ class DashboardServer:
     def _serialize_user(u: dict, stats: dict | None = None) -> dict:
         out = dict(u)
         out["has_photo"] = bool(out.pop("photo_b64", ""))
-        out["has_card"] = bool(out.get("card_no"))
-        out["has_pin"] = bool(out.get("pin"))
+        raw_secret = str(out.pop("totp_secret", "") or "").strip()
+        out["has_totp_secret"] = bool(raw_secret)
+        raw_pin = str(out.pop("pin", "") or "").strip()
+        out["has_pin"] = bool(raw_pin)
+        raw_card = str(out.get("card_no") or "").strip()
+        out["has_card"] = bool(raw_card)
+        out["card_no"] = mask_card(raw_card) if raw_card else ""
         out["enabled"] = bool(out.get("enabled", 1))
         out["deleted"] = bool(out.get("deleted", 0))
         out["qr_enabled"] = bool(out.get("qr_enabled", 1))
         if stats is not None:
             out["access_count"] = int(stats.get("count", 0))
             out["last_access_at"] = str(stats.get("last_at", "") or "")
+        return out
+
+    @staticmethod
+    def _serialize_device(d: dict) -> dict:
+        out = dict(d)
+        raw_tok = str(out.pop("local_control_token", "") or "").strip()
+        out["has_local_token"] = bool(raw_tok)
         return out
 
     def _run_coro(self, coro, timeout: float = 30.0):
@@ -83,6 +95,11 @@ class DashboardServer:
             warnings.append("local_api_key tanimli degil; panel yalniz 127.0.0.1 uzerinden erisilebilir.")
         if not (getattr(self.cfg, "allowed_devices", None) or []):
             warnings.append("allowed_devices listesi bos; tum SC500D seri numaralari kabul ediliyor.")
+        if not self.cfg.remote_enabled and self.storage.get_setting("allow_all_qr", "0") == "1":
+            warnings.append("DIKKAT: allow_all_qr acik — herhangi bir QR kod kapiyi acabilir.")
+        for dev_warns in getattr(self.sc500, "device_warnings", {}).values():
+            for w in dev_warns:
+                warnings.append(w)
         return warnings
 
     def _generate_user_totp(self, enrollid: int, user: dict | None = None) -> dict:
@@ -179,7 +196,18 @@ class DashboardServer:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0:
                     return {}
+                if length > 2 * 1024 * 1024:
+                    raise ValueError("Istek govdesi cok buyuk (maks 2 MB).")
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype and ctype != "application/json":
+                    raise ValueError("Content-Type application/json olmalidir.")
                 return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _reject_if_remote_managed(self, message: str = "Bu islem uzak sunucudan yonetilir (salt-okunur mod).") -> bool:
+                if parent.cfg.remote_enabled:
+                    self._send_json(403, {"ok": False, "code": "REMOTE_MANAGED", "error": message})
+                    return True
+                return False
 
             def do_GET(self):
                 try:
@@ -286,7 +314,8 @@ class DashboardServer:
                             parent._sse_subscribers.discard(sub_q)
 
                 elif parsed.path == "/api/devices":
-                    self._send_json(200, {"ok": True, "devices": parent.storage.list_devices()})
+                    devs = [parent._serialize_device(d) for d in parent.storage.list_devices()]
+                    self._send_json(200, {"ok": True, "devices": devs})
 
                 elif parsed.path == "/api/users":
                     stats_map = parent.storage.get_user_access_stats()
@@ -345,7 +374,10 @@ class DashboardServer:
                                 "remote_users_endpoint": parent.cfg.remote_users_endpoint,
                                 "remote_qrcodes_endpoint": parent.cfg.remote_qrcodes_endpoint,
                                 "site_id": parent.cfg.site_id,
+                                "site_code": str(parent.cfg.site_code or ""),
                                 "bridge_id": parent.cfg.bridge_id,
+                                "tls_relax_x509_strict": bool(getattr(parent.cfg, "tls_relax_x509_strict", False)),
+                                "tls_ca_bundle": str(getattr(parent.cfg, "tls_ca_bundle", "") or ""),
                                 "card_uid_format": parent.cfg.card_uid_format,
                                 "has_api_token": bool(parent.cfg.api_token),
                                 "api_token_masked": mask_secret_preview(parent.cfg.api_token),
@@ -388,11 +420,11 @@ class DashboardServer:
                             "remote_api_base": parent.cfg.remote_api_base,
                             "remote_managed": bool(parent.cfg.remote_enabled),
                             "remote": parent.remote.status,
-                            "allow_all_qr": parent.storage.get_setting("allow_all_qr", "1") == "1",
+                            "allow_all_qr": (False if parent.cfg.remote_enabled else parent.storage.get_setting("allow_all_qr", "0") == "1"),
                             "user_version": parent.storage.get_current_user_version(),
                             "unsynced_count": parent.storage.count_unsynced_events(),
                             "security_warnings": parent._security_warnings(),
-                            "devices": parent.storage.list_devices(),
+                            "devices": [parent._serialize_device(d) for d in parent.storage.list_devices()],
                             "users": users,
                             "qrcodes": parent.storage.list_qrcodes(),
                             "events": parent.storage.recent_events(80),
@@ -467,6 +499,8 @@ class DashboardServer:
                     sn = parent._resolve_sn((qs.get("sn") or [""])[0])
                     details = (qs.get("details") or ["1"])[0] in ("1", "true", "yes")
                     imp = (qs.get("import") or ["0"])[0] in ("1", "true", "yes")
+                    if imp and self._reject_if_remote_managed("Cihazdan kullanici ice aktarma uzak yonetimli modda kapali."):
+                        return
                     res = parent._run_coro(
                         parent.sc500.fetch_device_users(sn, with_details=details, import_to_local=imp),
                         timeout=60.0,
@@ -503,7 +537,8 @@ class DashboardServer:
                 if parsed.path == "/api/opendoor":
                     sn = parent._resolve_sn(str(body.get("sn") or ""))
                     door_num = int(body.get("door_num", 1))
-                    source = str(body.get("source", "local_api"))
+                    raw_source = str(body.get("source", "local_api")).strip().lower()
+                    source = "local_panel" if (not raw_source or raw_source == "remote_bridge") else raw_source
                     reason = str(body.get("reason", ""))
                     res = parent._run_coro(parent.sc500.open_door(sn, door_num=door_num, source=source, reason=reason))
                     self._send_json(200 if res.get("ok") else 400, res)
@@ -511,9 +546,18 @@ class DashboardServer:
                 elif parsed.path == "/api/command":
                     sn = parent._resolve_sn(str(body.get("sn") or ""))
                     payload = body.get("payload") or {}
+                    cmd_name = str(payload.get("cmd") or "").strip().lower()
+                    blocked_remote_cmds = {
+                        "cleanuser", "initsys", "cleanadmin", "cleanlog",
+                        "setuserinfo", "deleteuser", "enableuser", "setdevinfo", "setuserlock",
+                    }
+                    if cmd_name in blocked_remote_cmds and self._reject_if_remote_managed(
+                        f"'{cmd_name}' komutu uzak yonetimli modda engellendi."
+                    ):
+                        return
                     if payload.get("cloudtime") == "__NOW__":
                         payload["cloudtime"] = now_str()
-                    no_wait = bool(body.get("no_wait", payload.get("cmd") == "reboot"))
+                    no_wait = bool(body.get("no_wait", cmd_name == "reboot"))
                     res = parent._run_coro(parent.sc500.send_command(sn, payload, no_wait=no_wait))
                     self._send_json(200 if res.get("ok") else 400, res)
 
@@ -530,6 +574,8 @@ class DashboardServer:
                     self._send_json(200 if res.get("ok") else 400, res)
 
                 elif parsed.path == "/api/device/user/enable":
+                    if self._reject_if_remote_managed("Kullanicilar uzak sunucudan yonetilir (salt-okunur mod)."):
+                        return
                     sn = parent._resolve_sn(str(body.get("sn") or ""))
                     eid = int(body["enrollid"])
                     enabled = bool(body.get("enabled", True))
@@ -538,7 +584,11 @@ class DashboardServer:
 
                 elif parsed.path == "/api/device/maintenance":
                     sn = parent._resolve_sn(str(body.get("sn") or ""))
-                    action = str(body.get("action") or "")
+                    action = str(body.get("action") or "").strip().lower()
+                    if action in ("cleanuser", "initsys", "cleanadmin", "cleanlog") and self._reject_if_remote_managed(
+                        f"'{action}' bakim islemi uzak yonetimli modda engellendi."
+                    ):
+                        return
                     res = parent._run_coro(parent.sc500.maintenance_action(sn, action), timeout=30.0)
                     self._send_json(200 if res.get("ok") else 400, res)
 
@@ -565,6 +615,8 @@ class DashboardServer:
                     self._send_json(200 if res.get("ok") else 400, res)
 
                 elif parsed.path == "/api/users/clean_inactive":
+                    if self._reject_if_remote_managed("Kullanicilar uzak sunucudan yonetilir (salt-okunur mod)."):
+                        return
                     inactive = parent.storage.get_inactive_or_expired_users()
                     removed_ids = []
                     for u in inactive:
@@ -617,6 +669,8 @@ class DashboardServer:
                     self._send_json(200, {"ok": True, "user": u_out})
 
                 elif parsed.path == "/api/qrcodes":
+                    if self._reject_if_remote_managed("QR kodlar uzak sunucudan yonetilir (salt-okunur mod)."):
+                        return
                     code = str(body.get("code", "")).strip()
                     if not code:
                         self._send_json(400, {"ok": False, "error": "code gerekli"})
@@ -647,11 +701,14 @@ class DashboardServer:
                     str_fields = [
                         "remote_api_base", "remote_ws_url", "remote_logs_endpoint",
                         "remote_users_endpoint", "remote_qrcodes_endpoint",
-                        "site_id", "bridge_id", "api_token", "offline_qr_secret", "offline_qr_prefix",
+                        "site_id", "site_code", "bridge_id", "api_token", "offline_qr_secret", "offline_qr_prefix",
+                        "tls_ca_bundle",
                     ]
                     for f in str_fields:
                         if f in body:
                             setattr(parent.cfg, f, str(body[f]).strip())
+                    if "tls_relax_x509_strict" in body:
+                        parent.cfg.tls_relax_x509_strict = bool(body["tls_relax_x509_strict"])
                     if "remote_enabled" in body:
                         parent.cfg.remote_enabled = bool(body["remote_enabled"])
                     if "reconcile_on_connect" in body:
@@ -675,6 +732,10 @@ class DashboardServer:
 
                 elif parsed.path == "/api/settings":
                     if "allow_all_qr" in body:
+                        if body["allow_all_qr"] and self._reject_if_remote_managed(
+                            "allow_all_qr uzak yonetimli modda acilamaz."
+                        ):
+                            return
                         parent.storage.set_setting("allow_all_qr", "1" if body["allow_all_qr"] else "0")
                     self._send_json(200, {"ok": True})
 
@@ -700,6 +761,8 @@ class DashboardServer:
                     if not self._check_api_auth(qs):
                         return
                 if parsed.path == "/api/qrcodes":
+                    if self._reject_if_remote_managed("QR kodlar uzak sunucudan yonetilir (salt-okunur mod)."):
+                        return
                     code = (qs.get("code") or [""])[0]
                     if code:
                         parent.storage.delete_qrcode(code)
@@ -721,6 +784,8 @@ class DashboardServer:
                         asyncio.run_coroutine_threadsafe(parent.sc500.sync_all_connected_devices(), parent.sc500.loop)
                     self._send_json(200, {"ok": True})
                 elif parsed.path == "/api/device/user":
+                    if self._reject_if_remote_managed("Kullanicilar uzak sunucudan yonetilir (salt-okunur mod)."):
+                        return
                     sn = parent._resolve_sn((qs.get("sn") or [""])[0])
                     eid = int((qs.get("enrollid") or ["0"])[0])
                     bnum = int((qs.get("backupnum") or ["13"])[0])

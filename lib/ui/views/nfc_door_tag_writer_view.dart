@@ -56,7 +56,7 @@ class _NfcDoorTagWriterViewState extends State<NfcDoorTagWriterView> {
     final payload = NfcDoorTagPayload(
       siteCode: door.siteCode,
       doorId: door.id,
-      localUid: door.assignedDeviceUid,
+      localUid: door.effectiveDeviceUid,
     );
     return payload.buildUri().toString();
   }
@@ -189,7 +189,7 @@ class _NfcDoorTagWriterViewState extends State<NfcDoorTagWriterView> {
                     (d) => DropdownMenuItem<DoorRecord>(
                       value: d,
                       child: Text(
-                        '${d.siteName} — ${d.doorName}',
+                        '${d.siteName ?? "Site #${d.siteCode}"} — ${d.doorName}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

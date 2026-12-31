@@ -178,6 +178,7 @@ class AuthService extends ChangeNotifier {
     if (_session != null) {
       unawaited(refreshSession(force: true));
       unawaited(listMyDoors().catchError((_) => (null, null)));
+      unawaited(refreshSc500Credentials(force: true));
     }
   }
 
@@ -321,6 +322,7 @@ class AuthService extends ChangeNotifier {
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
+      unawaited(refreshSc500Credentials(force: true));
       _notifySafely();
       return null;
     } on ApiException catch (e) {
@@ -367,6 +369,7 @@ class AuthService extends ChangeNotifier {
     _lastSessionCheckAt = DateTime.now();
     await _persist();
     unawaited(listMyDoors().catchError((_) => (null, null)));
+    unawaited(refreshSc500Credentials(force: true));
     _notifySafely();
     return IdentityAuthResult(
       claimedExistingAccount: payload?['claimed_existing_account'] == true,
@@ -614,6 +617,7 @@ class AuthService extends ChangeNotifier {
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
+      unawaited(refreshSc500Credentials(force: true));
       _notifySafely();
       return null;
     } on ApiException catch (e) {
@@ -815,6 +819,7 @@ class AuthService extends ChangeNotifier {
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
+      unawaited(refreshSc500Credentials(force: true));
       _notifySafely();
       return null;
     } on ApiException catch (e) {
@@ -1051,6 +1056,7 @@ class AuthService extends ChangeNotifier {
       _lastSessionCheckAt = DateTime.now();
       await _persist();
       unawaited(listMyDoors().catchError((_) => (null, null)));
+      unawaited(refreshSc500Credentials(force: true));
       _notifySafely();
       return null;
     } on ApiException catch (e) {
@@ -1087,6 +1093,7 @@ class AuthService extends ChangeNotifier {
     _doorControlClosedSites.clear();
     _localDoorCache.clear();
     _doorStatusCloudDown.clear();
+    _nfcDoorTapDebouncer.clear();
     // Arayüz hemen giriş ekranına dönsün; temizlik arka planda tamamlanır.
     _notifySafely();
 
@@ -1098,6 +1105,9 @@ class AuthService extends ChangeNotifier {
     try {
       await _secureStorage.delete(key: _storageKey);
       await _secureStorage.delete(key: _localDoorCacheKey);
+    } catch (_) {}
+    try {
+      await _sc500QrService.clear();
     } catch (_) {}
 
     // Widget'ta kalan kapı listesi ve token silinir (çıkış sonrası widget kapı açamasın).
@@ -3479,6 +3489,63 @@ class AuthService extends ChangeNotifier {
 
   final NfcDoorTapDebouncer _nfcDoorTapDebouncer = NfcDoorTapDebouncer();
   final Sc500QrService _sc500QrService = Sc500QrService();
+  DateTime? _lastSc500CredentialsRefreshAt;
+
+  Future<List<Sc500QrCredential>> refreshSc500Credentials({
+    bool force = false,
+  }) async {
+    final active = session;
+    if (active == null) {
+      return const <Sc500QrCredential>[];
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _lastSc500CredentialsRefreshAt != null &&
+        now.difference(_lastSc500CredentialsRefreshAt!) <
+            const Duration(seconds: 60)) {
+      return _sc500QrService.loadCachedCredentials();
+    }
+    _lastSc500CredentialsRefreshAt = now;
+    try {
+      return await _sc500QrService.refreshFromServer(
+        baseUri: Uri.parse(api.baseUrl),
+        accessToken: active.token,
+      );
+    } catch (_) {
+      return _sc500QrService.loadCachedCredentials();
+    }
+  }
+
+  Future<Sc500QrCredential?> getSc500CredentialForDoor(
+    int siteCode,
+    int doorId, {
+    bool refresh = false,
+  }) async {
+    Sc500QrCredential? match(List<Sc500QrCredential> creds) {
+      for (final cred in creds) {
+        if (cred.siteCode == siteCode &&
+            cred.doors.any((d) => d.doorId == doorId)) {
+          return cred;
+        }
+      }
+      for (final cred in creds) {
+        if (cred.siteCode == siteCode && cred.doors.isEmpty) {
+          return cred;
+        }
+      }
+      return null;
+    }
+
+    final initial = refresh
+        ? await refreshSc500Credentials(force: true)
+        : await _sc500QrService.loadCachedCredentials();
+    final found = match(initial);
+    if (found != null || refresh) {
+      return found;
+    }
+    final refreshed = await refreshSc500Credentials();
+    return match(refreshed);
+  }
 
   Future<(DoorRuntimeStatus?, String?)> openDoor({
     required int doorId,
@@ -3590,6 +3657,14 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  Future<void> clearSc500OfflineCache() async {
+    _lastSc500CredentialsRefreshAt = null;
+    _nfcDoorTapDebouncer.clear();
+    try {
+      await _sc500QrService.clear();
+    } catch (_) {}
+  }
+
   /// Kapının yerel (UDP/HTTP) kontrol için kullanılabilir olup olmadığı:
   /// kapı politikası izin vermeli ve sunucudan alınmış geçerli bir token önbellekte olmalı.
   bool canTryLocalDoorOpen(DoorRecord door) {
@@ -3597,12 +3672,12 @@ class AuthService extends ChangeNotifier {
     if (!door.canOpenLocalUdp && _session?.role != UserRole.superUser) {
       return false;
     }
-    final uid = door.assignedDeviceUid?.trim().toUpperCase();
+    final uid = door.effectiveDeviceUid?.trim().toUpperCase();
     if (uid == null || uid.isEmpty) {
       return false;
     }
     final cached = _localDoorCache[uid];
-    return cached != null && cached.isUsable && cached.token.trim().isNotEmpty;
+    return cached != null && cached.isUsable && (cached.token.trim().isNotEmpty || cached.hasV3Credentials);
   }
 
   Future<(Map<String, dynamic>?, String?)> openDoorWithScannedQr({
@@ -4189,6 +4264,13 @@ class AuthService extends ChangeNotifier {
         message: 'Lütfen önce uygulamaya giriş yapın.',
       );
     }
+    if (_doorControlClosedSites.contains(tag.siteCode)) {
+      return NfcDoorTapResult(
+        outcome: NfcDoorTapOutcome.unauthorized,
+        message: AuthApi.messageForErrorCode('MODULE_DISABLED') ??
+            'Bu sitede geçiş kontrol modülü kapalı.',
+      );
+    }
 
     final orchestrator = NfcDoorTapOrchestrator(
       debouncer: _nfcDoorTapDebouncer,
@@ -4229,6 +4311,11 @@ class AuthService extends ChangeNotifier {
           );
           return true;
         }
+        if (res.revoked) {
+          _localDoorCache.remove(uid);
+          unawaited(_persistLocalDoorCache());
+          return false;
+        }
         return false;
       },
       tryOpenRemote: (t) async {
@@ -4258,7 +4345,7 @@ class AuthService extends ChangeNotifier {
         final now = DateTime.now();
         for (final cred in creds) {
           if (cred.siteCode == t.siteCode &&
-              !cred.isExpiredAt(now) &&
+              cred.isValidAt(now) &&
               cred.doors.any((d) => d.doorId == t.doorId)) {
             return cred;
           }
@@ -4274,7 +4361,7 @@ class AuthService extends ChangeNotifier {
     DoorRecord door, {
     String? triggerSource,
   }) async {
-    final uid = door.assignedDeviceUid?.trim().toUpperCase();
+    final uid = door.effectiveDeviceUid?.trim().toUpperCase();
     if (uid == null || uid.isEmpty) {
       return null;
     }
@@ -4310,7 +4397,7 @@ class AuthService extends ChangeNotifier {
     DoorRecord door, {
     String? triggerSource,
   }) async {
-    final uid = door.assignedDeviceUid?.trim().toUpperCase();
+    final uid = door.effectiveDeviceUid?.trim().toUpperCase();
     if (uid == null || uid.isEmpty) {
       return null;
     }

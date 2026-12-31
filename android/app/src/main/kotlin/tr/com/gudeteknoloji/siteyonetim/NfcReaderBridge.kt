@@ -1,5 +1,6 @@
 package tr.com.gudeteknoloji.siteyonetim
 
+import java.util.concurrent.atomic.AtomicReference
 import android.app.Activity
 import android.content.Intent
 import android.nfc.NdefMessage
@@ -10,6 +11,7 @@ import android.nfc.tech.IsoDep
 import android.nfc.tech.MifareClassic
 import android.nfc.tech.MifareUltralight
 import android.nfc.tech.Ndef
+import android.nfc.tech.NdefFormatable
 import android.nfc.tech.NfcA
 import android.nfc.tech.NfcB
 import android.nfc.tech.NfcF
@@ -88,10 +90,9 @@ class NfcReaderBridge(
     private var eventSink: EventChannel.EventSink? = null
 
     @Volatile
-    private var sessionActive = false
+    private var readerSessionActive = false
 
-    @Volatile
-    private var pendingWrite: PendingWrite? = null
+    private val pendingWrite = AtomicReference<PendingWrite?>(null)
 
     private data class PendingWrite(
         val uri: String,
@@ -101,9 +102,8 @@ class NfcReaderBridge(
     )
 
     private val readerCallback = NfcAdapter.ReaderCallback { tag ->
-        val writeTask = pendingWrite
+        val writeTask = pendingWrite.getAndSet(null)
         if (writeTask != null) {
-            pendingWrite = null
             handleWriteTag(tag, writeTask)
             return@ReaderCallback
         }
@@ -141,16 +141,16 @@ class NfcReaderBridge(
                     return
                 }
                 try {
-                    sessionActive = true
+                    readerSessionActive = true
                     enableReaderMode(adapter)
                     result.success(true)
                 } catch (e: Exception) {
-                    sessionActive = false
+                    readerSessionActive = false
                     result.error("NFC_START_FAILED", e.message ?: "NFC okuyucu başlatılamadı.", null)
                 }
             }
             "stopSession" -> {
-                sessionActive = false
+                readerSessionActive = false
                 cancelPendingWrite()
                 disableReaderMode()
                 result.success(true)
@@ -173,13 +173,14 @@ class NfcReaderBridge(
                     return
                 }
                 cancelPendingWrite()
-                pendingWrite = PendingWrite(uri, pkg, lockReadOnly, result)
+                pendingWrite.set(PendingWrite(uri, pkg, lockReadOnly, result))
                 try {
-                    sessionActive = true
                     enableReaderMode(adapter)
                 } catch (e: Exception) {
-                    pendingWrite = null
-                    sessionActive = false
+                    pendingWrite.set(null)
+                    if (!readerSessionActive) {
+                        disableReaderMode()
+                    }
                     result.error("NFC_WRITE_START_FAILED", e.message ?: "NFC yazma modu başlatılamadı.", null)
                 }
             }
@@ -219,13 +220,13 @@ class NfcReaderBridge(
     }
 
     fun onResume() {
-        if (!sessionActive) return
+        if (!readerSessionActive && pendingWrite.get() == null) return
         val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
         if (adapter.isEnabled) {
             try {
                 enableReaderMode(adapter)
             } catch (_: Exception) {
-                sessionActive = false
+                readerSessionActive = false
             }
         }
     }
@@ -235,7 +236,7 @@ class NfcReaderBridge(
     }
 
     fun onDestroy() {
-        sessionActive = false
+        readerSessionActive = false
         cancelPendingWrite()
         disableReaderMode()
         eventSink = null
@@ -244,8 +245,11 @@ class NfcReaderBridge(
     }
 
     private fun cancelPendingWrite() {
-        val current = pendingWrite ?: return
-        pendingWrite = null
+        val current = pendingWrite.getAndSet(null)
+        if (!readerSessionActive) {
+            mainHandler.post { disableReaderMode() }
+        }
+        if (current == null) return
         mainHandler.post {
             try {
                 current.result.success(
@@ -268,19 +272,66 @@ class NfcReaderBridge(
         }
         val msg = NdefMessage(records.toTypedArray())
 
-        val ndef = Ndef.get(tag)
+        var ndef = Ndef.get(tag)
         if (ndef == null) {
-            mainHandler.post {
-                task.result.success(
-                    mapOf(
-                        "ok" to false,
-                        "verified" to false,
-                        "lockedReadOnly" to false,
-                        "message" to "Etiket NDEF formatında değil."
+            val formatable = NdefFormatable.get(tag)
+            if (formatable == null) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to false,
+                            "message" to "Etiket NDEF formatında değil."
+                        )
                     )
-                )
+                }
+                if (!readerSessionActive) {
+                    mainHandler.post { disableReaderMode() }
+                }
+                return
             }
-            return
+            try {
+                formatable.connect()
+                formatable.format(msg)
+            } catch (e: Exception) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to false,
+                            "message" to (e.message ?: "Etiket NDEF olarak biçimlendirilemedi.")
+                        )
+                    )
+                }
+                if (!readerSessionActive) {
+                    mainHandler.post { disableReaderMode() }
+                }
+                return
+            } finally {
+                try {
+                    formatable.close()
+                } catch (_: Exception) {
+                }
+            }
+            ndef = Ndef.get(tag)
+            if (ndef == null) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to false,
+                            "message" to "Etiket biçimlendirildi ancak doğrulama için yeniden açılamadı."
+                        )
+                    )
+                }
+                if (!readerSessionActive) {
+                    mainHandler.post { disableReaderMode() }
+                }
+                return
+            }
         }
 
         try {
@@ -336,8 +387,34 @@ class NfcReaderBridge(
             }
 
             var locked = false
-            if (task.lockReadOnly && ndef.canMakeReadOnly()) {
+            if (task.lockReadOnly) {
+                if (!ndef.canMakeReadOnly()) {
+                    mainHandler.post {
+                        task.result.success(
+                            mapOf(
+                                "ok" to false,
+                                "verified" to true,
+                                "lockedReadOnly" to false,
+                                "message" to "Etiket yazıldı ve doğrulandı ancak kalıcı salt-okunur kilitlenemedi."
+                            )
+                        )
+                    }
+                    return
+                }
                 locked = ndef.makeReadOnly()
+                if (!locked) {
+                    mainHandler.post {
+                        task.result.success(
+                            mapOf(
+                                "ok" to false,
+                                "verified" to true,
+                                "lockedReadOnly" to false,
+                                "message" to "Etiket yazıldı ve doğrulandı ancak kalıcı salt-okunur kilitlenemedi."
+                            )
+                        )
+                    }
+                    return
+                }
             }
 
             mainHandler.post {
@@ -369,6 +446,9 @@ class NfcReaderBridge(
             try {
                 ndef.close()
             } catch (_: Exception) {
+            }
+            if (!readerSessionActive) {
+                mainHandler.post { disableReaderMode() }
             }
         }
     }

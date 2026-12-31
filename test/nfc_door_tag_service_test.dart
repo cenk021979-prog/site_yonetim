@@ -148,5 +148,20 @@ void main() {
       expect(res.outcome, NfcDoorTapOutcome.fallbackQr);
       expect(res.qrCredential?.enrollid, 101);
     });
+
+    test('failed tap clears debounce so user can retry immediately', () async {
+      final debouncer = NfcDoorTapDebouncer(window: const Duration(seconds: 4));
+      final t0 = DateTime(2026, 12, 31, 12, 0, 0);
+      final orch = NfcDoorTapOrchestrator(
+        debouncer: debouncer,
+        tryOpenLocal: (_) async => false,
+        tryOpenRemote: (_) async => throw Exception('offline'),
+        loadOfflineQrCredential: (_) async => null,
+      );
+      final first = await orch.execute(tag, now: t0);
+      expect(first.outcome, NfcDoorTapOutcome.failed);
+      final retry = await orch.execute(tag, now: t0.add(const Duration(seconds: 1)));
+      expect(retry.outcome, NfcDoorTapOutcome.failed);
+    });
   });
 }

@@ -51,6 +51,9 @@ describe('members: maintenance_service yıkıcı işlem yapmaz', () => {
       'email_verifications',
       'pending_registrations',
       'qr_access_tokens',
+      // 139: 30 gunden eski SC500D kopru olaylari ve 7 gunden eski tamamlanmis/suresi dolmus komutlar.
+      'sc500_bridge_commands',
+      'sc500_bridge_events',
       // 106 (kapanis): bitmis deneme erisim kodu satirlari 90 gun sonra; kullanilmis ama kapanmamis satira dokunulmaz.
       'trial_access_codes',
     ]);

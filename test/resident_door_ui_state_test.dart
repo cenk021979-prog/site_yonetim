@@ -419,4 +419,56 @@ void main() {
     expect(_state(isCloudOnline: true), isNot(_state()));
     expect(_state(isOpeningDoor: true), isNot(_state()));
   });
+
+  test('SC500D-only door is recognized as assigned and online via hw=sc500d/online=true', () {
+    final scDoor = DoorRecord(
+      id: 55,
+      siteCode: 3183983743,
+      siteName: 'SARDANE',
+      doorName: 'SC500D Test',
+      doorIndex: 2,
+      isActive: true,
+      assignedDeviceId: null,
+      assignedDeviceUid: null,
+      mqttSiteId: null,
+      sc500LocalUid: 'SC500D_R11033',
+      sc500Online: true,
+      hw: 'sc500d',
+      createdAt: null,
+    );
+    expect(scDoor.hasDevice, isFalse);
+    expect(scDoor.hasSc500Device, isTrue);
+    expect(scDoor.hasAnyDevice, isTrue);
+    expect(scDoor.effectiveDeviceUid, 'SC500D_R11033');
+    expect(scDoor.hardwareBadgeText, 'SC500D');
+
+    final scStatus = DoorRuntimeStatus(
+      door: scDoor,
+      deviceUid: 'SC500D_R11033',
+      mqttBridgeConnected: false,
+      mqttConnected: false,
+      doorLocked: null,
+      firmwareVersion: null,
+      localControlPort: 8765,
+      localControlToken: null,
+      localControlAvailable: false,
+      lastEvent: null,
+      lastSeenAt: null,
+      online: true,
+      hw: 'sc500d',
+    );
+    expect(scStatus.isCloudOnline, isTrue);
+    expect(scStatus.commandEnabled, isTrue);
+
+    final ui = ResidentDoorUiState.of(
+      door: scDoor,
+      runtimeStatus: scStatus,
+      canTryLocalDoorOpen: false,
+      isOpeningDoor: false,
+      isLoadingStatus: false,
+    );
+    expect(ui.isDeviceAssigned, isTrue);
+    expect(ui.isCloudOnline, isTrue);
+    expect(ui.buttonLabel, 'KAPIYI AÇ');
+  });
 }

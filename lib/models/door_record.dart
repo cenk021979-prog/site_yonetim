@@ -29,6 +29,9 @@ class DoorRecord {
     this.assignedDeviceWifiSignalPercent,
     this.assignedDeviceLastSeenAt,
     this.assignedDeviceQrReaderEnabled = false,
+    this.sc500LocalUid,
+    this.sc500Online = false,
+    this.hw,
     this.accessScope = 'SITE_COMMON',
     this.blockId,
     this.blockName,
@@ -56,6 +59,9 @@ class DoorRecord {
   final int? assignedDeviceWifiSignalPercent;
   final DateTime? assignedDeviceLastSeenAt;
   final bool assignedDeviceQrReaderEnabled;
+  final String? sc500LocalUid;
+  final bool sc500Online;
+  final String? hw;
   final int? mqttSiteId;
   final bool featureQrEnabled;
   final bool featureRemoteOpenEnabled;
@@ -97,6 +103,9 @@ class DoorRecord {
         assignedDeviceWifiSignalPercent,
         assignedDeviceLastSeenAt,
         assignedDeviceQrReaderEnabled,
+        sc500LocalUid,
+        sc500Online,
+        hw,
         mqttSiteId,
         featureQrEnabled,
         featureRemoteOpenEnabled,
@@ -129,12 +138,20 @@ class DoorRecord {
 
   bool get hasDevice => assignedDeviceUid != null && assignedDeviceUid!.trim().isNotEmpty;
 
+  bool get hasSc500Device => sc500LocalUid != null && sc500LocalUid!.trim().isNotEmpty;
+
+  bool get hasAnyDevice => hasDevice || hasSc500Device;
+
+  String? get effectiveDeviceUid =>
+      hasDevice ? assignedDeviceUid : (hasSc500Device ? sc500LocalUid : null);
+
   /// Karekod okutarak açarken konumun istemci tarafından GÖNDERİLMESİ gerekir mi?
   /// Site konum doğrulaması açıksa; ayrıca ekransız (statik UID karekodlu) cihazlarda sunucu
   /// site bayrağından bağımsız olarak konum ister (sözleşme C3).
   bool get requiresLocationForQrScan => requireGeofence || (hasDevice && !hasDisplay);
 
   String get hardwareBadgeText {
+    if (!hasDevice && hasSc500Device) return 'SC500D';
     final target = (assignedDeviceHardwareTarget ?? assignedDeviceHardwareType ?? '').toLowerCase();
     if (target.contains('wroom')) return 'ESP32-WROOM';
     if (target.contains('c3')) return 'ESP32-C3';
@@ -143,6 +160,7 @@ class DoorRecord {
   }
 
   String get hardwareModelTitle {
+    if (!hasDevice && hasSc500Device) return 'SC500D Erişim Terminali';
     final target = (assignedDeviceHardwareTarget ?? assignedDeviceHardwareType ?? '').toLowerCase();
     if (target.contains('wroom')) return 'ESP32-WROOM-32E Röle Kartı';
     if (target.contains('c3')) return 'ESP32-C3 Süper Mini';
@@ -200,6 +218,9 @@ class DoorRecord {
           ? (json['last_seen_at'] == null ? null : DateTime.tryParse(json['last_seen_at'] as String))
           : DateTime.tryParse(json['assigned_device_last_seen_at'] as String),
       assignedDeviceQrReaderEnabled: json['assigned_device_qr_reader_enabled'] as bool? ?? false,
+      sc500LocalUid: json['sc500_local_uid'] as String?,
+      sc500Online: json['sc500_online'] as bool? ?? false,
+      hw: json['hw'] as String?,
       mqttSiteId: json['mqtt_site_id'] as int?,
       featureQrEnabled: json['feature_qr_enabled'] as bool? ?? true,
       featureRemoteOpenEnabled: json['feature_remote_open_enabled'] as bool? ?? true,

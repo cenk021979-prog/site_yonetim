@@ -82,6 +82,22 @@ export async function rotateTokensForSite({ siteCode, reason, throwOnError = fal
     await rotateSc500TokensForSite({ siteCode: code, reason });
   } catch (sc500Error) {
     console.error('[LocalToken] SC500D site token döndürme başarısız:', reason, sc500Error?.code || sc500Error?.name || 'error');
+    if (throwOnError) {
+      throw sc500Error;
+    }
   }
   return rotatedCount;
+}
+
+export async function rotateSc500TokensForDoor({ siteCode, doorId, reason, throwOnError = false }) {
+  try {
+    const { rotateSc500TokensForDoor: rotateDoor } = await import('../modules/sc500_access_service.js');
+    return await rotateDoor({ siteCode, doorId, reason });
+  } catch (sc500Error) {
+    console.error('[LocalToken] SC500D kapı token döndürme başarısız:', reason, sc500Error?.code || sc500Error?.name || 'error');
+    if (throwOnError) {
+      throw sc500Error;
+    }
+    return 0;
+  }
 }

@@ -38,7 +38,9 @@ import {
   heartbeatBridge,
   ingestEventsBatch,
   listBridges,
+  listEnrollments,
   revokeBridge,
+  revokeEnrollment,
   syncBridgeCredentials,
   upsertBridgeDevice,
 } from './sc500_access_service.js';
@@ -218,6 +220,24 @@ sc500AccessRouter.post(
     const result = await createOrEnsureEnrollment({ siteCode: access.siteCode, actor: req.authUser, body: bodyOf(req) });
     return { status: result.created ? 201 : 200, body: result };
   }),
+);
+
+sc500AccessRouter.get(
+  `${MGR_BASE}/enrollments`,
+  authRequired,
+  managerReadLimiter,
+  managerHandler({ context: 'sc500_list_enrollments', fallback: 'Kayıtlar yüklenemedi.' }, async ({ req, access }) => ({
+    body: await listEnrollments(access.siteCode, req.query),
+  })),
+);
+
+sc500AccessRouter.post(
+  `${MGR_BASE}/enrollments/:id/revoke`,
+  authRequired,
+  managerWriteLimiter,
+  managerHandler({ context: 'sc500_revoke_enrollment', fallback: 'Kayıt iptal edilemedi.', write: true }, async ({ req, access }) => ({
+    body: await revokeEnrollment({ siteCode: access.siteCode, actor: req.authUser, rawId: req.params.id }),
+  })),
 );
 
 // Sakin: kişiye özel SC500D TOTP QR anahtarları (yalnız yetkili SC500D kapıları; Cache-Control: no-store)

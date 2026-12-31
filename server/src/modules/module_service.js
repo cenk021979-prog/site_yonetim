@@ -253,6 +253,17 @@ export async function setSiteModuleEnabled({ siteCode, moduleCode: requestedModu
         },
         { inTransaction: true },
       );
+      if (enabled && moduleCode === 'sc500_access') {
+        await client.query(
+          `
+            INSERT INTO site_modules (site_code, module_code, enabled, updated_by, updated_at)
+            VALUES ($1, 'door_control', TRUE, $2, NOW())
+            ON CONFLICT (site_code, module_code)
+            DO UPDATE SET enabled = TRUE, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+          `,
+          [code, actorInfo.userCode],
+        );
+      }
       if (enabled) {
         await approvePendingRequestsOnDirectEnable(client, { siteCode: code, moduleCode, actorInfo });
       }
@@ -273,7 +284,7 @@ export async function setSiteModuleEnabled({ siteCode, moduleCode: requestedModu
     client.release();
   }
 
-  if (changed && !enabled && moduleCode === DOOR_CONTROL_MODULE) {
+  if (changed && !enabled && (moduleCode === DOOR_CONTROL_MODULE || moduleCode === 'sc500_access')) {
     await rotateLocalTokensAfterDoorControlClosed(code);
   }
   return { changed };

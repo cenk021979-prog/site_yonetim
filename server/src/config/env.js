@@ -322,6 +322,12 @@ export function validateEnv(env = process.env) {
     }
   }
 
+  if (isProduction && !isSet(env, 'SC500_SECRET_KEY')) {
+    warnings.push(
+      '[sc500] SC500_SECRET_KEY tanimli degil; JWT_SECRET kullaniliyor (JWT rotasyonunda SC500 sirlari etkilenir; SC500_SECRET_KEY_PREVIOUS ile dondurun).',
+    );
+  }
+
   if (!isSet(env, 'COMPANY_API_KEY')) {
     warnings.push('COMPANY_API_KEY tanimli degil; /api/company/* yalnizca super_user JWT ile calisir.');
   } else if (String(env.COMPANY_API_KEY).trim().length < 24) {

@@ -18,6 +18,7 @@ import {
   generateGq1Qr,
   parseBatchEventsBody,
   parseBridgeKey,
+  parseEnrollmentBody,
   sanitizeLocalUid,
   triggerTypeForSc500Event,
 } from '../src/modules/sc500_access_common.js';
@@ -28,6 +29,7 @@ import {
 } from '../src/modules/sc500_access_commands.js';
 import {
   dispatchSc500RemoteOpen,
+  enrichDoorsWithSc500Status,
   getMySc500Credentials,
   getSc500LocalControlForDoor,
   ingestEventsBatch,
@@ -35,6 +37,7 @@ import {
   rotateSc500TokensForSite,
   syncBridgeCredentials,
 } from '../src/modules/sc500_access_service.js';
+import { mapDoorRow } from '../src/utils/helpers.js';
 import {
   buildAppleAppSiteAssociationPayload,
   buildAssetLinksPayload,
@@ -543,25 +546,34 @@ describe('F4c: passive NFC door tag well-known & landing endpoints', () => {
   it('sc500NfcPublicRouter escapes XSS and serves valid NFC door page', async () => {
     const layer = sc500NfcPublicRouter.stack.find((l) => l.route?.path === '/nfc/door');
     assert.ok(layer);
-    const handler = layer.route.stack[0].handle;
+    const handlers = layer.route.stack.map((s) => s.handle);
 
-    const invoke = (query) => {
+    const invoke = (query, ip = '127.0.0.1') => {
       const headers = {};
       let statusCode = 0;
       let body = '';
+      const req = { query, ip, headers: {}, socket: { remoteAddress: ip } };
       const res = {
         setHeader(k, v) { headers[k.toLowerCase()] = v; },
         status(code) { statusCode = code; return this; },
         send(payload) { body = String(payload); return this; },
+        json(payload) { body = JSON.stringify(payload); return this; },
       };
-      handler({ query }, res);
+      let idx = 0;
+      const next = () => {
+        const fn = handlers[idx++];
+        if (fn) fn(req, res, next);
+      };
+      next();
       return { statusCode, headers, body };
     };
 
     const ok = invoke({ s: '1001', d: '5', u: 'SC500D_R11033' });
     assert.equal(ok.statusCode, 200);
-    assert.match(ok.body, /sitekapi:\/\/open\?siteCode=1001&amp;doorId=5/);
+    assert.match(ok.body, /sitekapi:\/\/open\?siteCode=1001&amp;doorId=5&amp;uid=SC500D_R11033/);
     assert.match(ok.body, /SC500D_R11033/);
+    assert.ok(ok.headers['content-security-policy']);
+    assert.equal(ok.headers['referrer-policy'], 'no-referrer');
 
     const xss = invoke({ s: '<script>alert(1)</script>', d: '5', u: 'BAD' });
     assert.equal(xss.statusCode, 200);
@@ -667,5 +679,92 @@ describe('F5: remote open routing (K6 — no double pulse, BRIDGE_OFFLINE, idemp
     assert.equal(target.online, true);
     assert.equal(target.localControl.proto, 3);
     assert.equal(target.localControl.user_code, 77);
+  });
+
+  it('enrichDoorsWithSc500Status attaches SC500D metadata only to bound doors and mapDoorRow preserves ESP32 rows', async () => {
+    const nowMs = Date.parse('2026-12-31T10:00:00Z');
+    const doors = [
+      { id: 54, site_code: 1001, door_name: 'ESP', door_index: 1, is_active: true, assigned_device_uid: 'FC66FDBBC784' },
+      { id: 55, site_code: 1001, door_name: 'SC500', door_index: 2, is_active: true, assigned_device_uid: null },
+    ];
+    const fakeDb = {
+      query: async () => ({
+        rows: [{
+          door_id: 55,
+          local_uid: 'SC500D_R11033',
+          local_ip: '192.168.1.112',
+          last_seen_at: new Date(nowMs - 5_000),
+          bridge_last_seen_at: new Date(nowMs - 5_000),
+        }],
+      }),
+    };
+    const enriched = await enrichDoorsWithSc500Status(doors, fakeDb, { isPlatformActive: async () => true, nowMs });
+    const espMapped = mapDoorRow(enriched[0]);
+    const scMapped = mapDoorRow(enriched[1]);
+    assert.equal('sc500_local_uid' in espMapped, false);
+    assert.equal('hw' in espMapped, false);
+    assert.equal(scMapped.sc500_local_uid, 'SC500D_R11033');
+    assert.equal(scMapped.sc500_online, true);
+    assert.equal(scMapped.hw, 'sc500d');
+  });
+
+  it('Paket 3B: validation, 404 command, 409 DEVICE_OFFLINE, exact has_more and NFC CSP', async () => {
+    // S-M3: invalid dates and valid_to <= valid_from
+    assert.throws(
+      () => parseEnrollmentBody({ person_id: 1, valid_from: 'not-a-date' }),
+      /valid_from/,
+    );
+    assert.throws(
+      () => parseEnrollmentBody({ person_id: 1, valid_from: '2026-12-31T12:00:00Z', valid_to: '2026-12-31T11:00:00Z' }),
+      /valid_to/,
+    );
+
+    // S-L2: fail-closed access parsing
+    const [evtMissing] = parseBatchEventsBody({ events: [{ event_uid: 'e1', sn: 'SN1', kind: 'card' }] });
+    assert.equal(evtMissing.access, 0);
+    const [evtOk] = parseBatchEventsBody({ events: [{ event_uid: 'e2', sn: 'SN1', kind: 'card', access: 1 }] });
+    assert.equal(evtOk.access, 1);
+
+    // S-L2: completeBridgeCommand throws 404 COMMAND_NOT_FOUND
+    await assert.rejects(
+      () => completeBridgeCommand({ id: 1, siteCode: 1001 }, 999, { status: 'done' }, { query: async () => ({ rows: [] }) }),
+      (err) => err.statusCode === 404 && err.code === 'COMMAND_NOT_FOUND',
+    );
+
+    // S-H2: dispatchSc500RemoteOpen throws 409 DEVICE_OFFLINE when bridge online & device offline
+    await assert.rejects(
+      () => dispatchSc500RemoteOpen(
+        {
+          siteCode: 1001,
+          doorId: 5,
+          target: { bridgeId: 3, deviceSn: 'SN1', deviceUid: 'UID1', bridgeOnline: true, online: false, localControl: { available: false } },
+          authUser: { user_code: 77 },
+        },
+        { enqueue: async () => { throw new Error('should not enqueue'); } },
+      ),
+      (err) => err.statusCode === 409 && err.code === 'DEVICE_OFFLINE',
+    );
+
+    // S-M1: syncBridgeCredentials exact has_more using limit + 1
+    const fakeSyncDb = {
+      query: async (sql) => {
+        if (sql.includes('FROM sc500_enrollments e')) {
+          return {
+            rows: [
+              { id: 1, person_id: 1, user_code: 10, enrollid: 1, kind: 'resident', totp_secret_enc: null, valid_from: null, valid_to: null, max_uses: null, is_active: true, revoked_at: null, version: 1, display_name: 'A' },
+              { id: 2, person_id: 2, user_code: 11, enrollid: 2, kind: 'resident', totp_secret_enc: null, valid_from: null, valid_to: null, max_uses: null, is_active: true, revoked_at: null, version: 2, display_name: 'B' },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    const exactPage = await syncBridgeCredentials({ id: 1, siteCode: 1001 }, { since: 0, limit: 2 }, fakeSyncDb);
+    assert.equal(exactPage.has_more, false);
+    assert.equal(exactPage.enrollments.length, 2);
+
+    const hasMorePage = await syncBridgeCredentials({ id: 1, siteCode: 1001 }, { since: 0, limit: 1 }, fakeSyncDb);
+    assert.equal(hasMorePage.has_more, true);
+    assert.equal(hasMorePage.enrollments.length, 1);
   });
 });

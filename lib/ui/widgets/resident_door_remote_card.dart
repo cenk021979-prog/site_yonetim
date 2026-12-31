@@ -54,11 +54,10 @@ class ResidentDoorUiState {
   }) {
     return ResidentDoorUiState(
       hasDoor: door != null,
-      isDeviceAssigned:
-          door?.assignedDeviceUid != null && door!.assignedDeviceUid!.trim().isNotEmpty,
+      isDeviceAssigned: door?.hasAnyDevice ?? false,
       canRemote: door?.canOpenRemote ?? true,
       canQr: door?.canOpenQr ?? false,
-      isCloudOnline: runtimeStatus?.mqttConnected == true,
+      isCloudOnline: runtimeStatus?.isCloudOnline == true,
       canTryLocalDoorOpen: canTryLocalDoorOpen,
       isOpeningDoor: isOpeningDoor,
       isLoadingStatus: isLoadingStatus,
@@ -404,6 +403,21 @@ class ResidentDoorRemoteCard extends StatelessWidget {
                 : () => _showOfflineWarning(context),
           ),
         ],
+        // SC500D Çevrimdışı QR Butonu (internet yokken de çalışır)
+        if (door?.hasSc500Device == true && authService != null) ...[
+          const SizedBox(height: AppSpace.md),
+          PrimaryActionButton(
+            label: '📲 SC500D Çevrimdışı QR Göster',
+            icon: Icons.qr_code_rounded,
+            variant: AppButtonVariant.tonal,
+            tone: AppTone.success,
+            onPressed: () => ResidentDoorActions.showSc500OfflineQr(
+              context,
+              door: door,
+              authService: authService,
+            ),
+          ),
+        ],
         // Kurye / Misafir Geçişi Butonu (Eğer bu sitede izin verilmişse)
         if (door?.canCreateGuestPass == true) ...[
           const SizedBox(height: AppSpace.md),
@@ -502,7 +516,7 @@ class ResidentDoorRemoteCard extends StatelessWidget {
 
   /// Bulut çevrimiçi ya da yerel ağda erişilebilir.
   bool get _isOnline =>
-      (runtimeStatus?.mqttConnected == true) || canTryLocalDoorOpen;
+      (runtimeStatus?.isCloudOnline == true) || canTryLocalDoorOpen;
 
   void _showOfflineWarning(BuildContext context) =>
       ResidentDoorActions.showOfflineWarning(context, selectedDoor);

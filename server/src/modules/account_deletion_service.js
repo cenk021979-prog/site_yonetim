@@ -860,6 +860,15 @@ async function runAttempt(userCode) {
         await reconcileApartmentAidat(client, { siteCode: num(residency.site_code), apartmentId: num(residency.apartment_id), fromDate: todayIso() });
       }
     }
+    try {
+      const { isModuleActiveOnPlatform } = await import('./platform_modules_schema.js');
+      if (await isModuleActiveOnPlatform('sc500_access')) {
+        const { revokeSc500AccessForUser } = await import('./sc500_access_service.js');
+        await revokeSc500AccessForUser(client, { userCode, anonymize: true });
+      }
+    } catch (error) {
+      console.error('[account_deletion] SC500D anonimlestirme/iptal basarisiz:', error?.code || error?.name || 'error');
+    }
     await client.query(
       'UPDATE vehicles v SET is_active = FALSE FROM site_people sp WHERE v.person_id = sp.id AND sp.user_code = $1 AND v.is_active',
       [userCode],

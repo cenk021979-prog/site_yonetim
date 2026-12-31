@@ -49,7 +49,7 @@ class BridgeStorage:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
-                INSERT OR IGNORE INTO settings(key, value) VALUES ('allow_all_qr', '1');
+                INSERT OR IGNORE INTO settings(key, value) VALUES ('allow_all_qr', '0');
                 INSERT OR IGNORE INTO settings(key, value) VALUES ('user_version_seq', '0');
                 INSERT OR IGNORE INTO settings(key, value) VALUES ('last_remote_user_cursor', '');
 
@@ -145,6 +145,8 @@ class BridgeStorage:
                 ("totp_secret", "TEXT NOT NULL DEFAULT ''"),
                 ("user_code", "INTEGER"),
                 ("person_id", "INTEGER"),
+                ("max_uses", "INTEGER NOT NULL DEFAULT 0"),
+                ("used_count", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for col_name, col_def in user_migrations:
                 if col_name not in user_cols:
@@ -366,6 +368,7 @@ class BridgeStorage:
         totp_secret: Optional[str] = None,
         user_code: Optional[int] = None,
         person_id: Optional[int] = None,
+        max_uses: Optional[int] = None,
     ) -> dict:
         with self.lock:
             ver = self._next_user_version_locked()
@@ -374,9 +377,9 @@ class BridgeStorage:
                 INSERT INTO users(
                     enrollid, name, card_no, pin, admin, valid_from, valid_to, enabled, deleted,
                     version, updated_at, photo_b64, weekzone, apartment, phone, plate_no, role_label, notes, qr_enabled,
-                    totp_secret, user_code, person_id
+                    totp_secret, user_code, person_id, max_uses
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(enrollid) DO UPDATE SET
                     name=excluded.name,
                     card_no=excluded.card_no,
@@ -398,7 +401,8 @@ class BridgeStorage:
                     qr_enabled=excluded.qr_enabled,
                     totp_secret=CASE WHEN ?=1 THEN excluded.totp_secret ELSE users.totp_secret END,
                     user_code=CASE WHEN ?=1 THEN excluded.user_code ELSE users.user_code END,
-                    person_id=CASE WHEN ?=1 THEN excluded.person_id ELSE users.person_id END
+                    person_id=CASE WHEN ?=1 THEN excluded.person_id ELSE users.person_id END,
+                    max_uses=CASE WHEN ?=1 THEN excluded.max_uses ELSE users.max_uses END
                 """,
                 (
                     int(enrollid),
@@ -422,10 +426,12 @@ class BridgeStorage:
                     "" if totp_secret is None else str(totp_secret),
                     user_code,
                     person_id,
+                    0 if max_uses is None else int(max_uses),
                     1 if clear_photo else 0,
                     1 if totp_secret is not None else 0,
                     1 if user_code is not None else 0,
                     1 if person_id is not None else 0,
+                    1 if max_uses is not None else 0,
                 ),
             )
             self.conn.commit()
@@ -462,7 +468,7 @@ class BridgeStorage:
         with self.lock:
             if full_active_only:
                 rows = self.conn.execute(
-                    "SELECT * FROM users WHERE deleted=0 ORDER BY version ASC"
+                    "SELECT * FROM users WHERE deleted=0 AND enabled=1 ORDER BY version ASC"
                 ).fetchall()
             else:
                 rows = self.conn.execute(
@@ -470,6 +476,14 @@ class BridgeStorage:
                     (int(since_version),),
                 ).fetchall()
             return [dict(r) for r in rows]
+
+    def increment_user_use(self, enrollid: int) -> None:
+        with self.lock:
+            self.conn.execute(
+                "UPDATE users SET used_count = used_count + 1 WHERE enrollid=?",
+                (int(enrollid),),
+            )
+            self.conn.commit()
 
     def get_current_user_version(self) -> int:
         return int(self.get_setting("user_version_seq", "0"))
@@ -482,6 +496,14 @@ class BridgeStorage:
     def get_user_by_id(self, enrollid: int) -> Optional[dict]:
         with self.lock:
             row = self.conn.execute("SELECT * FROM users WHERE enrollid=?", (int(enrollid),)).fetchone()
+            return dict(row) if row else None
+
+    def get_user_by_user_code(self, user_code: int) -> Optional[dict]:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM users WHERE user_code=? ORDER BY deleted ASC, enrollid DESC LIMIT 1",
+                (int(user_code),),
+            ).fetchone()
             return dict(row) if row else None
 
     def get_user_access_stats(self) -> dict[int, dict]:
@@ -524,7 +546,7 @@ class BridgeStorage:
             out = []
             for r in rows:
                 d = dict(r)
-                d["synced"] = bool(d["synced"])
+                d["synced"] = int(d["synced"])
                 out.append(d)
             return out
 
@@ -649,7 +671,7 @@ class BridgeStorage:
         ev_time = event_time or now_str()
         pc_rx = now_str()
         uid = event_uid or compute_event_uid(sn, enrollid, ev_time, mode, event_code, qr_code)
-        synced_val = 0 if needs_remote_sync else 1
+        synced_val = 0 if needs_remote_sync else -1
         with self.lock:
             try:
                 cur = self.conn.execute(
@@ -703,7 +725,7 @@ class BridgeStorage:
                         "source": source,
                         "detail": detail,
                         "photo_path": photo_path,
-                        "synced": bool(synced_val),
+                        "synced": synced_val,
                     }
                 )
             except Exception:
@@ -740,6 +762,22 @@ class BridgeStorage:
             )
             self.conn.commit()
 
+    def mark_events_quarantined(self, event_ids: list[int], err: str):
+        if not event_ids:
+            return
+        placeholders = ",".join("?" for _ in event_ids)
+        with self.lock:
+            self.conn.execute(
+                f"UPDATE access_events SET synced=-2, sync_attempts = sync_attempts + 1, last_sync_error=? WHERE id IN ({placeholders})",
+                [err[:300]] + event_ids,
+            )
+            self.conn.commit()
+
+    def count_quarantined_events(self) -> int:
+        with self.lock:
+            row = self.conn.execute("SELECT COUNT(*) AS c FROM access_events WHERE synced=-2").fetchone()
+            return int(row["c"]) if row else 0
+
     def count_unsynced_events(self) -> int:
         with self.lock:
             row = self.conn.execute("SELECT COUNT(*) AS c FROM access_events WHERE synced=0").fetchone()
@@ -772,7 +810,7 @@ class BridgeStorage:
                        event_code, qr_code, access, source, detail, photo_path, synced
                 FROM access_events
                 {where_sql}
-                ORDER BY id DESC
+                ORDER BY event_time DESC, id DESC
                 LIMIT ?
                 """,
                 params,
@@ -780,6 +818,6 @@ class BridgeStorage:
             out = []
             for r in rows:
                 d = dict(r)
-                d["synced"] = bool(d["synced"])
+                d["synced"] = int(d["synced"])
                 out.append(d)
             return out

@@ -85,6 +85,15 @@ export async function deactivatePersonRecord(client, { siteCode, personId, actor
     }
   }
   await deactivatePersonVehicles(client, { siteCode, personId, actor, reason });
+  try {
+    const { isModuleActiveOnPlatform } = await import('./platform_modules_schema.js');
+    if (await isModuleActiveOnPlatform('sc500_access')) {
+      const { revokeSc500AccessForPerson } = await import('./sc500_access_service.js');
+      await revokeSc500AccessForPerson(client, { siteCode, personId, userCode: row.user_code ?? null });
+    }
+  } catch (error) {
+    console.error('[people_records] SC500D iptali basarisiz:', error?.code || error?.name || 'error');
+  }
   return deactivated;
 }
 

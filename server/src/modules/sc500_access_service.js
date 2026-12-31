@@ -7,6 +7,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pool } from '../db.js';
 import { listAccessibleDoorsForUser, recordDoorAccessLog } from '../services/door_service.js';
+import { reconcileLocalOpenLogs } from '../services/door_log_service.js';
 import { parsePositiveId } from './people_common.js';
 import { PlatformError } from './errors.js';
 import { isModuleEnabled } from './module_service.js';
@@ -46,12 +47,49 @@ function isoOrNull(value) {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-function safeDecrypt(stored) {
+let lastDecryptLogAt = 0;
+
+function safeDecrypt(stored, context = 'secret') {
   if (!stored) return null;
   try {
     return decryptSc500Secret(stored);
-  } catch {
+  } catch (error) {
+    const now = Date.now();
+    if (now - lastDecryptLogAt > 60_000) {
+      lastDecryptLogAt = now;
+      console.error('[sc500] secret decrypt failed:', context, error?.code || error?.name || 'error');
+    }
     return null;
+  }
+}
+
+export async function enqueueSyncNowForSite(siteCode, { requestedBy = null, reason = 'sync' } = {}, db = pool) {
+  const code = Number(siteCode);
+  if (!Number.isSafeInteger(code) || code <= 0) return 0;
+  try {
+    const bRes = await db.query(
+      `SELECT id FROM sc500_bridges WHERE site_code = $1 AND is_active = TRUE`,
+      [code],
+    );
+    const bridges = bRes.rows ?? [];
+    for (const b of bridges) {
+      await enqueueBridgeCommand(
+        {
+          siteCode: code,
+          bridgeId: Number(b.id),
+          requestId: `sync_${reason}_${randomUUID().slice(0, 12)}`.slice(0, 64),
+          action: 'sync_now',
+          payload: { reason },
+          ttlSec: 60,
+          requestedBy,
+        },
+        db,
+      );
+    }
+    return bridges.length;
+  } catch (error) {
+    console.error('[sc500] sync_now kuyruga alinamadi:', error?.code || error?.name || 'error');
+    return 0;
   }
 }
 
@@ -140,6 +178,15 @@ export async function heartbeatBridge(bridge, body = {}, db = pool) {
           WHERE bridge_id = $1 AND device_sn = $2`,
         [bridge.id, d.sn, d.local_ip],
       );
+    } else {
+      await db.query(
+        `UPDATE sc500_bridge_devices
+            SET last_seen_at = NULL,
+                local_ip = COALESCE($3, local_ip),
+                updated_at = NOW()
+          WHERE bridge_id = $1 AND device_sn = $2`,
+        [bridge.id, d.sn, d.local_ip],
+      );
     }
   }
   return {
@@ -215,7 +262,7 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
     let userCode = evt.userCode;
     if (evt.enrollid !== null) {
       const enr = await db.query(
-        `SELECT e.user_code, COALESCE(NULLIF(BTRIM(u.full_name), ''), NULLIF(BTRIM(sp.full_name), ''), NULLIF(BTRIM(e.display_name), '')) AS full_name
+        `SELECT COALESCE(e.user_code, sp.user_code) AS user_code, COALESCE(NULLIF(BTRIM(u.full_name), ''), NULLIF(BTRIM(sp.full_name), ''), NULLIF(BTRIM(e.display_name), '')) AS full_name
            FROM sc500_enrollments e
            LEFT JOIN site_people sp ON sp.id = e.person_id
            LEFT JOIN users u ON u.user_code = COALESCE(e.user_code, sp.user_code)
@@ -232,6 +279,7 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
       if (usr.rows?.[0]?.full_name) userName = usr.rows[0].full_name;
     }
 
+    const openedAt = evt.eventTime ? new Date(evt.eventTime) : new Date();
     try {
       await logDoorAccess({
         siteCode: bridge.siteCode,
@@ -240,9 +288,16 @@ export async function ingestEventsBatch(bridge, body = {}, { db = pool, logDoorA
         userCode,
         userName,
         triggerType: triggerTypeForSc500Event(evt.kind, evt.source),
-        openedAt: evt.eventTime ? new Date(evt.eventTime) : new Date(),
+        openedAt,
         deviceUid: evt.deviceSn,
       });
+      if (
+        db === pool
+        && mapped.doorId !== null
+        && (evt.source === 'sc500_app_local' || evt.source === 'sc500_nfc_tap_local')
+      ) {
+        await reconcileLocalOpenLogs({ siteCode: bridge.siteCode, doorId: mapped.doorId, around: openedAt }, db);
+      }
     } catch (error) {
       console.error('[sc500] door_access_logs yazma hatası:', error?.code || error?.message);
     }
@@ -274,7 +329,7 @@ export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
       WHERE e.site_code = $1 AND e.version > $2
       ORDER BY e.version ASC
       LIMIT $3`,
-    [bridge.siteCode, since, limit],
+    [bridge.siteCode, since, limit + 1],
   );
 
   // Fiziksel kartlar mevcut access_cards tablosundan TEK KAYNAK olarak okunur.
@@ -319,8 +374,12 @@ export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
     }
   }
 
+  const rawEnrollRows = enrollRes.rows ?? [];
+  const hasMore = rawEnrollRows.length > limit;
+  const pageEnrollRows = hasMore ? rawEnrollRows.slice(0, limit) : rawEnrollRows;
+
   let nextCursor = since;
-  const enrollments = (enrollRes.rows ?? []).map((r) => {
+  const enrollments = pageEnrollRows.map((r) => {
     const ver = Number(r.version);
     if (ver > nextCursor) nextCursor = ver;
     return {
@@ -362,7 +421,7 @@ export async function syncBridgeCredentials(bridge, query = {}, db = pool) {
     schema_version: SC500_SCHEMA_VERSION,
     server_time: new Date().toISOString(),
     cursor: String(nextCursor),
-    has_more: (enrollRes.rows?.length ?? 0) >= limit,
+    has_more: hasMore,
     enrollments,
     cards,
     devices,
@@ -468,23 +527,40 @@ export async function createBridge({ siteCode, actor, body }, db = pool) {
 export async function revokeBridge({ siteCode, actor, rawId }, db = pool) {
   const bridgeId = parsePositiveId(rawId);
   if (bridgeId === null) throw bridgeNotFound();
-  const res = await db.query(
-    `UPDATE sc500_bridges
-        SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW()
-      WHERE id = $1 AND site_code = $2 AND is_active = TRUE
-      RETURNING id, bridge_uid`,
-    [bridgeId, siteCode],
-  );
-  if (!res.rows?.[0]) throw bridgeNotFound();
-  await recordAudit(db, {
-    actor,
-    action: 'sc500_bridge.revoked',
-    siteCode,
-    targetType: 'sc500_bridge',
-    targetId: String(bridgeId),
-    details: { bridge_uid: res.rows[0].bridge_uid },
-  });
-  return { ok: true, id: bridgeId };
+  const isCustomDb = db !== pool;
+  const client = isCustomDb ? db : await pool.connect();
+  try {
+    if (!isCustomDb) await client.query('BEGIN');
+    const res = await client.query(
+      `UPDATE sc500_bridges
+          SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW()
+        WHERE id = $1 AND site_code = $2 AND is_active = TRUE
+        RETURNING id, bridge_uid`,
+      [bridgeId, siteCode],
+    );
+    if (!res.rows?.[0]) throw bridgeNotFound();
+    await client.query(
+      `UPDATE sc500_bridge_devices
+          SET is_active = FALSE, updated_at = NOW()
+        WHERE bridge_id = $1 AND site_code = $2 AND is_active = TRUE`,
+      [bridgeId, siteCode],
+    );
+    await recordAudit(client, {
+      actor,
+      action: 'sc500_bridge.revoked',
+      siteCode,
+      targetType: 'sc500_bridge',
+      targetId: String(bridgeId),
+      details: { bridge_uid: res.rows[0].bridge_uid },
+    }, { inTransaction: !isCustomDb });
+    if (!isCustomDb) await client.query('COMMIT');
+    return { ok: true, id: bridgeId };
+  } catch (error) {
+    if (!isCustomDb) await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    if (!isCustomDb) client.release();
+  }
 }
 
 export async function upsertBridgeDevice({ siteCode, actor, rawBridgeId, body }, db = pool) {
@@ -493,7 +569,7 @@ export async function upsertBridgeDevice({ siteCode, actor, rawBridgeId, body },
   const input = parseUpsertDeviceBody(body);
 
   const bRes = await db.query(
-    `SELECT id FROM sc500_bridges WHERE id = $1 AND site_code = $2 LIMIT 1`,
+    `SELECT id FROM sc500_bridges WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1`,
     [bridgeId, siteCode],
   );
   if (!bRes.rows?.[0]) throw bridgeNotFound();
@@ -536,6 +612,16 @@ export async function upsertBridgeDevice({ siteCode, actor, rawBridgeId, body },
       throw conflictError('LOCAL_UID_EXISTS', 'Bu sanal UID bu sitede başka bir cihaza atanmış.');
     }
     throw error;
+  }
+  if (input.doorId !== null && input.isActive !== false) {
+    const actorUserCode = actorFromAuthUser(actor).userCode;
+    await db.query(
+      `INSERT INTO site_modules (site_code, module_code, enabled, updated_by, updated_at)
+       VALUES ($1, 'door_control', TRUE, $2, NOW())
+       ON CONFLICT (site_code, module_code)
+       DO UPDATE SET enabled = TRUE, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [siteCode, actorUserCode],
+    );
   }
   await recordAudit(db, {
     actor,
@@ -742,12 +828,13 @@ export async function getMySc500Credentials(
   }
 
   const devRes = await db.query(
-    `SELECT site_code, door_id, local_uid
-       FROM sc500_bridge_devices
-      WHERE is_active = TRUE
-        AND door_id IS NOT NULL
-        AND site_code = ANY($1::BIGINT[])
-      ORDER BY id ASC`,
+    `SELECT bd.site_code, bd.door_id, bd.local_uid
+       FROM sc500_bridge_devices bd
+       INNER JOIN sc500_bridges b ON b.id = bd.bridge_id AND b.is_active = TRUE
+      WHERE bd.is_active = TRUE
+        AND bd.door_id IS NOT NULL
+        AND bd.site_code = ANY($1::BIGINT[])
+      ORDER BY bd.id ASC`,
     [siteCodes],
   );
   const sc500DoorsBySite = new Map();
@@ -900,7 +987,333 @@ export async function rotateSc500TokensForSite(
     );
   }
   console.info('[sc500] Site local_control_token döndürüldü:', { siteCode: code, count: rows.length, reason });
+  await enqueueSyncNowForSite(code, { reason: 'token_rot' }, db);
   return rows.length;
+}
+
+export async function rotateSc500TokensForDoor(
+  { siteCode, doorId, reason },
+  db = pool,
+  { isPlatformActive = isModuleActiveOnPlatform } = {},
+) {
+  const sc = Number(siteCode);
+  const did = Number(doorId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(did) || did <= 0) {
+    return 0;
+  }
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return 0;
+  }
+  const devRes = await db.query(
+    `SELECT id
+       FROM sc500_bridge_devices
+      WHERE site_code = $1
+        AND door_id = $2
+        AND is_active = TRUE`,
+    [sc, did],
+  );
+  const rows = devRes.rows ?? [];
+  if (rows.length === 0) {
+    return 0;
+  }
+  for (const row of rows) {
+    const tokenEnc = encryptSc500Secret(randomBytes(24).toString('hex'));
+    await db.query(
+      `UPDATE sc500_bridge_devices
+          SET local_control_token_enc = $2,
+              updated_at = NOW()
+        WHERE id = $1`,
+      [Number(row.id), tokenEnc],
+    );
+  }
+  console.info('[sc500] Kapı local_control_token döndürüldü:', { siteCode: sc, doorId: did, count: rows.length, reason });
+  await enqueueSyncNowForSite(sc, { reason: 'door_token_rot' }, db);
+  return rows.length;
+}
+
+export async function listEnrollments(siteCode, query = {}, db = pool) {
+  const code = Number(siteCode);
+  const activeOnly = query.status !== 'all' && query.status !== 'revoked';
+  const revokedOnly = query.status === 'revoked';
+  const params = [code];
+  const where = ['e.site_code = $1'];
+  if (activeOnly) where.push('e.is_active = TRUE');
+  if (revokedOnly) where.push('e.is_active = FALSE');
+  const res = await db.query(
+    `SELECT e.id, e.enrollid, e.person_id, e.user_code, e.kind, e.display_name,
+            e.valid_from, e.valid_to, e.max_uses, e.is_active, e.revoked_at, e.version, e.created_at,
+            (e.totp_secret_enc IS NOT NULL) AS has_totp_secret
+       FROM sc500_enrollments e
+      WHERE ${where.join(' AND ')}
+      ORDER BY e.id DESC
+      LIMIT 500`,
+    params,
+  );
+  return {
+    items: (res.rows ?? []).map((r) => ({
+      id: Number(r.id),
+      enrollid: Number(r.enrollid),
+      person_id: r.person_id === null ? null : Number(r.person_id),
+      user_code: r.user_code === null ? null : Number(r.user_code),
+      kind: r.kind,
+      display_name: r.display_name ?? null,
+      valid_from: isoOrNull(r.valid_from),
+      valid_to: isoOrNull(r.valid_to),
+      max_uses: r.max_uses === null ? null : Number(r.max_uses),
+      is_active: r.is_active === true,
+      revoked_at: isoOrNull(r.revoked_at),
+      version: Number(r.version),
+      has_totp_secret: r.has_totp_secret === true,
+      created_at: isoOrNull(r.created_at),
+    })),
+  };
+}
+
+export async function revokeEnrollment({ siteCode, actor, rawId }, db = pool) {
+  const id = parsePositiveId(rawId);
+  if (id === null) {
+    throw new PlatformError(404, 'ENROLLMENT_NOT_FOUND', 'Kayıt bulunamadı.');
+  }
+  const isCustomDb = db !== pool;
+  const client = isCustomDb ? db : await pool.connect();
+  try {
+    if (!isCustomDb) await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${siteCode}`]);
+    const upd = await client.query(
+      `UPDATE sc500_enrollments
+          SET is_active = FALSE,
+              revoked_at = NOW(),
+              version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')),
+              updated_at = NOW()
+        WHERE id = $1 AND site_code = $2 AND is_active = TRUE
+        RETURNING id, enrollid, person_id, user_code, version`,
+      [id, siteCode],
+    );
+    const row = upd.rows?.[0];
+    if (!row) {
+      throw new PlatformError(404, 'ENROLLMENT_NOT_FOUND', 'Aktif kayıt bulunamadı.');
+    }
+    await recordAudit(client, {
+      actor,
+      action: 'sc500_enrollment.revoked',
+      siteCode,
+      targetType: 'sc500_enrollment',
+      targetId: String(row.id),
+      details: { enrollid: Number(row.enrollid), person_id: row.person_id === null ? null : Number(row.person_id) },
+    }, { inTransaction: !isCustomDb });
+    if (!isCustomDb) await client.query('COMMIT');
+    await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'enroll_revoked' }, db);
+    return {
+      ok: true,
+      item: {
+        id: Number(row.id),
+        enrollid: Number(row.enrollid),
+        is_active: false,
+        version: Number(row.version),
+      },
+    };
+  } catch (error) {
+    if (!isCustomDb) await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    if (!isCustomDb) client.release();
+  }
+}
+
+export async function revokeSc500AccessForPerson(client, { siteCode, personId, userCode = null, anonymize = false }) {
+  const sc = Number(siteCode);
+  const pid = Number(personId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(pid) || pid <= 0) return 0;
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${sc}`]);
+  const parsedUserCode = userCode === null || userCode === undefined ? null : Number(userCode);
+  const setCols = anonymize
+    ? `is_active = FALSE, revoked_at = NOW(), display_name = NULL, user_code = NULL, totp_secret_enc = NULL, version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`
+    : `is_active = FALSE, revoked_at = NOW(), version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`;
+  const upd = await client.query(
+    `UPDATE sc500_enrollments
+        SET ${setCols}
+      WHERE site_code = $1
+        AND is_active = TRUE
+        AND (person_id = $2 OR ($3::INTEGER IS NOT NULL AND user_code = $3::INTEGER))`,
+    [sc, pid, Number.isSafeInteger(parsedUserCode) && parsedUserCode > 0 ? parsedUserCode : null],
+  );
+  await client.query(
+    `UPDATE access_cards
+        SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW()
+      WHERE site_code = $1 AND person_id = $2 AND is_active = TRUE`,
+    [sc, pid],
+  );
+  return Number(upd?.rowCount ?? 0);
+}
+
+export async function revokeSc500AccessForUser(client, { userCode, anonymize = false }) {
+  const uc = Number(userCode);
+  if (!Number.isSafeInteger(uc) || uc <= 0) return { sites: [], revokedEnrollments: 0 };
+  const sitesRes = await client.query(
+    `SELECT DISTINCT e.site_code
+       FROM sc500_enrollments e
+      WHERE e.user_code = $1
+         OR e.person_id IN (SELECT id FROM site_people WHERE user_code = $1)`,
+    [uc],
+  );
+  const siteCodes = (sitesRes.rows ?? []).map((r) => Number(r.site_code)).filter((n) => Number.isSafeInteger(n) && n > 0).sort((a, b) => a - b);
+  let revokedEnrollments = 0;
+  for (const sc of siteCodes) {
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${sc}`]);
+    const setCols = anonymize
+      ? `is_active = FALSE, revoked_at = NOW(), display_name = NULL, user_code = NULL, totp_secret_enc = NULL, version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`
+      : `is_active = FALSE, revoked_at = NOW(), version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')), updated_at = NOW()`;
+    const upd = await client.query(
+      `UPDATE sc500_enrollments
+          SET ${setCols}
+        WHERE site_code = $1
+          AND (is_active = TRUE OR $3::BOOLEAN = TRUE)
+          AND (user_code = $2 OR person_id IN (SELECT id FROM site_people WHERE user_code = $2 AND site_code = $1))`,
+      [sc, uc, anonymize],
+    );
+    revokedEnrollments += Number(upd?.rowCount ?? 0);
+    await client.query(
+      `UPDATE access_cards
+          SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW()
+        WHERE site_code = $1 AND is_active = TRUE
+          AND person_id IN (SELECT id FROM site_people WHERE user_code = $2 AND site_code = $1)`,
+      [sc, uc],
+    );
+  }
+  if (anonymize) {
+    await client.query(`UPDATE sc500_bridge_events SET user_code = NULL WHERE user_code = $1`, [uc]);
+    await client.query(`UPDATE sc500_bridge_commands SET requested_by = NULL WHERE requested_by = $1`, [uc]);
+  }
+  return { sites: siteCodes, revokedEnrollments };
+}
+
+export async function bumpSc500EnrollmentForCardChange(dbOrClient, { siteCode, personId, ensureEnrollment = false }) {
+  const sc = Number(siteCode);
+  const pid = Number(personId);
+  if (!Number.isSafeInteger(sc) || sc <= 0 || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!(await isModuleActiveOnPlatform(SC500_ACCESS_MODULE))) return false;
+  const useTx = dbOrClient === pool;
+  if (useTx) {
+    const preCheck = await pool.query(
+      `SELECT enabled FROM site_modules WHERE site_code = $1 AND module_code = $2 LIMIT 1`,
+      [sc, SC500_ACCESS_MODULE],
+    );
+    if (preCheck.rows?.[0]?.enabled !== true) {
+      return false;
+    }
+  }
+  const client = useTx ? await pool.connect() : dbOrClient;
+  try {
+    if (useTx) await client.query('BEGIN');
+    if (!useTx) {
+      const modRes = await client.query(
+        `SELECT enabled FROM site_modules WHERE site_code = $1 AND module_code = $2 LIMIT 1`,
+        [sc, SC500_ACCESS_MODULE],
+      );
+      if (modRes.rows?.[0]?.enabled !== true) {
+        return false;
+      }
+    }
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`sc500_enroll:${sc}`]);
+    const upd = await client.query(
+      `UPDATE sc500_enrollments
+          SET version = nextval(pg_get_serial_sequence('sc500_enrollments', 'version')),
+              updated_at = NOW()
+        WHERE site_code = $1 AND person_id = $2 AND is_active = TRUE
+        RETURNING id`,
+      [sc, pid],
+    );
+    if (upd.rows?.[0]) {
+      if (useTx) await client.query('COMMIT');
+      return true;
+    }
+    if (!ensureEnrollment) {
+      if (useTx) await client.query('COMMIT');
+      return false;
+    }
+    const pRes = await client.query(
+      `SELECT user_code, full_name FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE LIMIT 1`,
+      [pid, sc],
+    );
+    if (!pRes.rows?.[0]) {
+      if (useTx) await client.query('COMMIT');
+      return false;
+    }
+    const nextIdRes = await client.query(
+      `SELECT COALESCE(MAX(enrollid), 0) + 1 AS next_id FROM sc500_enrollments WHERE site_code = $1`,
+      [sc],
+    );
+    const enrollid = Number(nextIdRes.rows[0].next_id);
+    const secretEnc = encryptSc500Secret(randomBytes(20).toString('hex'));
+    await client.query(
+      `INSERT INTO sc500_enrollments (site_code, person_id, user_code, enrollid, kind, display_name, totp_secret_enc, valid_from)
+       VALUES ($1, $2, $3, $4, 'resident', $5, $6, NOW())`,
+      [sc, pid, pRes.rows[0].user_code, enrollid, pRes.rows[0].full_name, secretEnc],
+    );
+    if (useTx) await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    if (useTx) await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    if (useTx) client.release();
+  }
+}
+
+export async function enrichDoorsWithSc500Status(
+  doors,
+  db = pool,
+  { isPlatformActive = isModuleActiveOnPlatform, nowMs = Date.now() } = {},
+) {
+  if (!Array.isArray(doors) || doors.length === 0) {
+    return doors;
+  }
+  if (!(await isPlatformActive(SC500_ACCESS_MODULE))) {
+    return doors;
+  }
+  const doorIds = [...new Set(
+    doors
+      .map((d) => Number(d?.id))
+      .filter((n) => Number.isSafeInteger(n) && n > 0),
+  )];
+  if (doorIds.length === 0) {
+    return doors;
+  }
+  const res = await db.query(
+    `SELECT bd.door_id, bd.local_uid, bd.local_ip, bd.last_seen_at,
+            b.last_seen_at AS bridge_last_seen_at
+       FROM sc500_bridge_devices bd
+       INNER JOIN sc500_bridges b ON b.id = bd.bridge_id
+       INNER JOIN site_modules sm ON sm.site_code = bd.site_code AND sm.module_code = $2 AND sm.enabled = TRUE
+      WHERE bd.door_id = ANY($1::int[])
+        AND bd.is_active = TRUE
+        AND b.is_active = TRUE
+      ORDER BY b.last_seen_at DESC NULLS LAST, bd.last_seen_at DESC NULLS LAST, bd.id ASC`,
+    [doorIds, SC500_ACCESS_MODULE],
+  );
+  const byDoor = new Map();
+  for (const row of res.rows ?? []) {
+    const did = Number(row.door_id);
+    if (!byDoor.has(did)) {
+      byDoor.set(did, row);
+    }
+  }
+  if (byDoor.size === 0) {
+    return doors;
+  }
+  return doors.map((door) => {
+    const m = byDoor.get(Number(door?.id));
+    if (!m) return door;
+    const online = isFreshTimestamp(m.bridge_last_seen_at, nowMs)
+      && isFreshTimestamp(m.last_seen_at, nowMs);
+    return {
+      ...door,
+      sc500_local_uid: m.local_uid,
+      sc500_online: online,
+      hw: 'sc500d',
+      ...(!door.assigned_device_local_ip && m.local_ip ? { sc500_local_ip: m.local_ip } : {}),
+    };
+  });
 }
 
 // --- F5: Uzaktan Açma Yönlendirmesi (K6 — çift pulse yok, BRIDGE_OFFLINE) ---
@@ -974,6 +1387,9 @@ export async function dispatchSc500RemoteOpen(
 ) {
   if (!target || target.bridgeOnline !== true) {
     throw new PlatformError(503, 'BRIDGE_OFFLINE', 'SC500D yerel köprüsü çevrimdışı.');
+  }
+  if (target.online === false) {
+    throw new PlatformError(409, 'DEVICE_OFFLINE', 'SC500D cihazı çevrimdışı.');
   }
   const resolvedRequestId = parseRequestId(requestId) || randomUUID();
   const { command, duplicate } = await enqueue(

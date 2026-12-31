@@ -4,6 +4,7 @@ import ipaddress
 import json
 import re
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -97,6 +98,7 @@ class SC500WebSocketManager:
         self.console = deque(maxlen=200)
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.on_event_callback: Optional[Callable[[dict], None]] = None
+        self.device_warnings: dict[str, list[str]] = {}
         self._server = None
 
     def is_device_allowed(self, sn: str, peer_ip: str) -> bool:
@@ -149,7 +151,7 @@ class SC500WebSocketManager:
 
     async def _send_raw(self, ws, sn: str, obj: dict):
         text = json.dumps(obj, ensure_ascii=False)
-        self.log_console("TX ->", sn, text)
+        self.log_console("TX ->", sn, obj)
         await ws.send(text)
 
     async def send_command(
@@ -200,17 +202,23 @@ class SC500WebSocketManager:
         source: str = "local_panel",
         reason: str = "",
         user_code: Optional[int] = None,
+        request_id: Optional[str] = None,
     ) -> dict:
+        clean_sn = (sn or "").strip()
+        if not clean_sn:
+            return {"ok": False, "error": "Cihaz seri numarasi (sn) bos."}
         payload = {"cmd": "opendoor", "doornum": int(door_num)} if door_num else {"cmd": "opendoor"}
-        res = await self.send_command(sn, payload, expect_ret="opendoor")
+        res = await self.send_command(clean_sn, payload, expect_ret="opendoor")
+        ev_uid = f"open:{clean_sn}:{request_id}" if request_id else f"open:{clean_sn}:{uuid.uuid4().hex}"
         self.storage.record_event(
-            sn=sn,
-            kind="remote_open",
+            sn=clean_sn,
+            kind="opendoor",
             detail=f"Uzaktan kapi acma ({source}) door={door_num} ok={res.get('ok')} {reason}".strip(),
             access=1 if res.get("ok") else 0,
             source=source,
             raw_json=json.dumps(res, ensure_ascii=False),
-            needs_remote_sync=(source != "remote_bridge"),
+            event_uid=ev_uid,
+            needs_remote_sync=bool(res.get("ok")) and (source != "remote_bridge"),
             user_code=user_code,
         )
         return res
@@ -472,14 +480,26 @@ class SC500WebSocketManager:
                     {"cmd": "deleteuser", "enrollid": uid, "backupnum": 13},
                     expect_ret="deleteuser",
                 )
-                ok_user = res.get("ok", False)
+                if res.get("ok", False):
+                    ok_user = True
+                elif res.get("reply") is not None:
+                    ok_user = True
+                    self.log_console("SYNC", sn, f"Idempotent skip enrollid={uid} (delete): {res.get('reply')}")
+                else:
+                    ok_user = False
             elif not u["enabled"]:
                 res = await self.send_command(
                     sn,
                     {"cmd": "enableuser", "enrollid": uid, "enflag": 0},
                     expect_ret="enableuser",
                 )
-                ok_user = res.get("ok", False)
+                if res.get("ok", False):
+                    ok_user = True
+                elif res.get("reply") is not None:
+                    ok_user = True
+                    self.log_console("SYNC", sn, f"Idempotent skip enrollid={uid} (disable): {res.get('reply')}")
+                else:
+                    ok_user = False
             else:
                 pushed_any = False
                 if u["card_no"]:
@@ -497,6 +517,13 @@ class SC500WebSocketManager:
                     )
                     ok_user = ok_user and res.get("ok", False)
                     pushed_any = True
+                else:
+                    # Idempotent card removal on SC500D flash when card_no is cleared/revoked.
+                    await self.send_command(
+                        sn,
+                        {"cmd": "deleteuser", "enrollid": uid, "backupnum": 11},
+                        expect_ret="deleteuser",
+                    )
 
                 if u["pin"]:
                     res = await self.send_command(
@@ -538,7 +565,7 @@ class SC500WebSocketManager:
                         expect_ret="enableuser",
                     )
                 if pushed_any and u["valid_from"] and u["valid_to"]:
-                    await self.send_command(
+                    lock_res = await self.send_command(
                         sn,
                         {
                             "cmd": "setuserlock",
@@ -555,6 +582,12 @@ class SC500WebSocketManager:
                         },
                         expect_ret="setuserlock",
                     )
+                    if not lock_res.get("ok"):
+                        self.log_console(
+                            "WARN",
+                            sn,
+                            f"setuserlock basarisiz enrollid={uid}: {lock_res.get('error') or lock_res.get('reply')}",
+                        )
 
             if ok_user:
                 synced_count += 1
@@ -685,16 +718,22 @@ class SC500WebSocketManager:
 
         mode_labels = {0: "door_event", 1: "fp", 2: "pin", 3: "card", 8: "face", 13: "qr", 15: "palm"}
         mode_name = mode_labels.get(mode, str(mode))
+        kind_map = {2: "pin", 3: "card", 8: "face", 13: "qr_echo", 0: "door_event"}
+        ev_kind = kind_map.get(mode, "punch")
+        should_sync = mode not in (0, 13)
+        u_row = self.storage.get_user_by_id(eid) if eid > 0 else None
+        u_code = int(u_row["user_code"]) if (u_row and u_row.get("user_code") is not None) else None
         detail = f"enrollid={eid} ({name or '-'}) mode={mode_name} inout={inout} event={ev_code} time={rec_time}"
         if photo_rel:
             detail += f" [foto:{photo_rel}]"
 
         was_new, _ = self.storage.record_event(
             sn=sn,
-            kind="punch",
+            kind=ev_kind,
             detail=detail,
             event_time=rec_time,
             enrollid=eid,
+            user_code=u_code,
             mode=mode,
             inout=inout,
             event_code=ev_code,
@@ -702,20 +741,40 @@ class SC500WebSocketManager:
             source=source,
             photo_path=photo_rel,
             raw_json=json.dumps({k: v for k, v in rec.items() if k != "image"}, ensure_ascii=False),
-            needs_remote_sync=True,
+            needs_remote_sync=should_sync,
         )
         return was_new
 
-    async def _post_reg_tasks(self, sn: str, devinfo: dict):
+    async def _post_reg_tasks(self, sn: str, devinfo: dict, prev_last_seen: Optional[str] = None):
         await asyncio.sleep(0.5)
         try:
+            qr_flag = devinfo.get("use_qrcode") if isinstance(devinfo, dict) else None
+            if qr_flag is None and sn in self.sessions:
+                info_res = await self.send_command(sn, {"cmd": "getdevinfo"}, expect_ret="getdevinfo")
+                if info_res.get("ok") and isinstance(info_res.get("reply"), dict):
+                    qr_flag = info_res["reply"].get("use_qrcode")
+            if qr_flag is not None:
+                if str(qr_flag).strip() != "1":
+                    msg = f"{sn}: use_qrcode={qr_flag} (QR okuma calismasi icin cihazda use_qrcode=1 olmalidir)."
+                    self.device_warnings[sn] = [msg]
+                    self.log_console("WARN", sn, msg)
+                else:
+                    self.device_warnings.pop(sn, None)
+
             used_user = devinfo.get("useduser")
             local_active = len(self.storage.list_users(include_deleted=False))
             force_full = used_user == 0 and local_active > 0
             await self.sync_device_users(sn, force_full=force_full)
 
             if self.cfg.reconcile_on_connect:
-                await self.reconcile_logs(sn, days_back=1)
+                days_back = 1
+                if prev_last_seen:
+                    try:
+                        prev_dt = datetime.strptime(str(prev_last_seen)[:19], "%Y-%m-%d %H:%M:%S")
+                        days_back = max(1, min(30, (datetime.now() - prev_dt).days + 1))
+                    except ValueError:
+                        days_back = 1
+                await self.reconcile_logs(sn, days_back=days_back)
         except Exception as exc:
             self.log_console("ERR", sn, f"Post-reg task error: {exc}")
 
@@ -724,6 +783,7 @@ class SC500WebSocketManager:
         peer_ip = f"{remote[0]}:{remote[1]}" if remote else "unknown"
         path = getattr(getattr(ws, "request", None), "path", getattr(ws, "path", "/"))
         sn = f"unknown@{peer_ip}"
+        authed_sn: Optional[str] = None
         self.log_console("CONN", sn, f"Connected from {peer_ip} path={path}")
 
         try:
@@ -737,16 +797,31 @@ class SC500WebSocketManager:
                     self.log_console("ERR", sn, f"JSON parse error: {exc} | raw={raw_msg[:200]}")
                     continue
 
-                if data.get("sn"):
-                    sn = str(data["sn"])
+                cmd = data.get("cmd")
+                ret = data.get("ret")
+
+                if cmd == "reg":
+                    if data.get("sn"):
+                        sn = str(data["sn"])
+                elif authed_sn is None:
+                    self.log_console("SEC", sn, f"reg oncesi yetkisiz WS paketi reddedildi ({peer_ip})")
+                    self.storage.record_event(
+                        sn=str(data.get("sn") or sn),
+                        kind="security_rejected",
+                        detail=f"reg oncesi yetkisiz WS paketi reddedildi ({peer_ip})",
+                        access=0,
+                        source="security",
+                        needs_remote_sync=False,
+                    )
+                    await ws.close(code=4003, reason="Registration required")
+                    return
+                else:
+                    sn = authed_sn
 
                 self.log_console("RX <-", sn, data)
 
                 if sn in self.sessions:
                     self.sessions[sn].last_seen = now_str()
-
-                cmd = data.get("cmd")
-                ret = data.get("ret")
 
                 if cmd == "reg":
                     if not self.is_device_allowed(sn, peer_ip):
@@ -763,6 +838,7 @@ class SC500WebSocketManager:
                         await ws.close(code=4003, reason="Device not allowed")
                         return
 
+                    authed_sn = sn
                     devinfo = data.get("devinfo", {}) or {}
                     session = DeviceSession(
                         sn=sn,
@@ -775,6 +851,8 @@ class SC500WebSocketManager:
                     )
                     self.sessions[sn] = session
                     peer_host = str(peer_ip or "").rsplit(":", 1)[0].strip() or str(peer_ip or "")
+                    prev_dev = self.storage.get_device(sn)
+                    prev_last_seen = (prev_dev or {}).get("last_seen")
                     self.storage.upsert_device(sn, peer_host, online=1, devinfo=devinfo)
                     self.storage.record_event(
                         sn=sn,
@@ -795,7 +873,7 @@ class SC500WebSocketManager:
                             "nosendlog": 0,
                         },
                     )
-                    asyncio.create_task(self._post_reg_tasks(sn, devinfo))
+                    asyncio.create_task(self._post_reg_tasks(sn, devinfo, prev_last_seen=prev_last_seen))
 
                 elif cmd == "sendqrcode":
                     qr_value = str(data.get("record", "")).strip()
@@ -806,17 +884,22 @@ class SC500WebSocketManager:
                         self.cfg.offline_qr_prefix,
                         legacy_shared_qr_enabled=self.cfg.legacy_shared_qr_enabled,
                         expected_site_code=self.storage.get_setting("remote_site_code", "") or self.cfg.site_code,
+                        remote_enabled=self.cfg.remote_enabled,
                     )
+                    u_row = self.storage.get_user_by_id(decision.enrollid) if decision.enrollid > 0 else None
+                    u_code = int(u_row["user_code"]) if (u_row and u_row.get("user_code") is not None) else None
                     self.storage.record_event(
                         sn=sn,
                         kind="qrcode",
                         detail=f"QR='{qr_value[:60]}' -> {'ACILDI' if decision.access else 'RED'} ({decision.username} / {decision.reason})",
                         enrollid=decision.enrollid,
+                        user_code=u_code,
                         mode=13,
                         qr_code=qr_value,
                         access=decision.access,
                         source="qr",
                         raw_json=raw_msg,
+                        event_uid=f"qr:{sn}:{uuid.uuid4().hex}",
                         needs_remote_sync=True,
                     )
                     await self._send_raw(

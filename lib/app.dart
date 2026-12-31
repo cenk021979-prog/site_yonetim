@@ -164,6 +164,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       _deepLinkService.clearPending();
       _doorPanelRequests.clear();
       _localDoorService.clearCache();
+      unawaited(_authService.clearSc500OfflineCache());
     }
 
     if (loggedOut) {
@@ -225,6 +226,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       return;
     }
     if (!_authService.isLoggedIn) {
+      _showFeedback('Lütfen önce uygulamaya giriş yapın.');
       await _voiceDoorService.speak('Lütfen önce uygulamaya giriş yapın.');
       return;
     }
@@ -304,6 +306,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             builder: (_) => Sc500QrView(
               credential: result.qrCredential!,
               doorName: doorName,
+              onRefresh: () => _authService.getSc500CredentialForDoor(
+                siteCode,
+                doorId,
+                refresh: true,
+              ),
             ),
           ),
         );
@@ -441,6 +448,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _localDoorService.resumeListening();
+      if (_authService.isLoggedIn) {
+        unawaited(_authService.refreshSc500Credentials());
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden ||

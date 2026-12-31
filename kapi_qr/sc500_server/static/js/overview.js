@@ -89,7 +89,14 @@ export function renderOverview(state) {
       .slice(0, 8)
       .map((e) => {
         const cls = e.access === 1 ? "ok" : e.access === 0 ? "deny" : "info";
-        const syncB = e.synced ? '<span class="badge ok">OK</span>' : '<span class="badge warn">Kuyruk</span>';
+        const syncB =
+          e.synced === 1 || e.synced === true
+            ? '<span class="badge ok">OK</span>'
+            : e.synced === -1
+              ? '<span class="badge info">Yerel</span>'
+              : e.synced === -2
+                ? '<span class="badge deny">Hata</span>'
+                : '<span class="badge warn">Kuyruk</span>';
         return `<tr>
           <td class="mono">${escapeHtml(e.event_time)}</td>
           <td>${escapeHtml(e.sn)}</td>

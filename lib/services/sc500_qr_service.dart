@@ -58,10 +58,17 @@ class Sc500QrCredential {
   final DateTime? validTo;
   final List<Sc500DoorRef> doors;
 
+  bool isNotYetValidAt(DateTime now) {
+    final start = validFrom;
+    return start != null && now.isBefore(start);
+  }
+
   bool isExpiredAt(DateTime now) {
     final end = validTo;
     return end != null && now.isAfter(end);
   }
+
+  bool isValidAt(DateTime now) => !isNotYetValidAt(now) && !isExpiredAt(now);
 
   factory Sc500QrCredential.fromJson(Map<String, dynamic> json) {
     final rawDoors = json['doors'];

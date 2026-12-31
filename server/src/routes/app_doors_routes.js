@@ -37,6 +37,7 @@ import { auditLog, mapDoorRow } from '../utils/helpers.js';
 import { isDoorModuleDisabled, moduleFieldOf } from '../modules/door_guard.js';
 import {
   dispatchSc500RemoteOpen,
+  enrichDoorsWithSc500Status,
   getSc500LocalControlForDoor,
   resolveSc500RemoteTargetForDoor,
 } from '../modules/sc500_access_service.js';
@@ -119,8 +120,10 @@ async function apartmentLabelForUser(authUser, roles) {
 appDoorsRouter.get('/app/my-doors', authRequired, async (req, res) => {
   try {
     const doors = await listAccessibleDoorsForUser(req.authUser);
+    const visibleDoors = doors.filter((row) => !isDoorModuleDisabled(row));
+    const enrichedDoors = await enrichDoorsWithSc500Status(visibleDoors);
     return res.status(200).json({
-      doors: doors.filter((row) => !isDoorModuleDisabled(row)).map((row) => mapDoorRow(row)),
+      doors: enrichedDoors.map((row) => mapDoorRow(row)),
     });
   } catch (error) {
     return respondServerError(res, 'my_doors', error, 'Kapilar yuklenemedi.');
@@ -169,12 +172,37 @@ appDoorsRouter.get('/app/doors/:id/status', authRequired, async (req, res) => {
     }
 
     const deviceStatus = getDeviceRuntimeStatus(door.assigned_device_uid);
+    const allowLocal = isDoorChannelAllowed({ door, channel: 'local', authUser: req.authUser });
     const localControl = await localDoorControlForStatus({
       deviceUid: door.assigned_device_uid,
       currentToken: door.local_control_token,
       status: deviceStatus,
-      allowLocal: isDoorChannelAllowed({ door, channel: 'local', authUser: req.authUser }),
+      allowLocal,
     });
+    if (deviceStatus.mqtt_connected !== true) {
+      const sc500 = await getSc500LocalControlForDoor({
+        siteCode: Number(door.site_code),
+        doorId: Number(door.id),
+        allowLocal,
+        userCode: Number(req.authUser.user_code || req.authUser.id),
+      });
+      if (sc500 && (sc500.online === true || !localControl?.available)) {
+        return res.status(200).json({
+          door: mapDoorRow(door),
+          device_status: {
+            ...deviceStatus,
+            device_uid: sc500.device_uid,
+            local_ip: sc500.local_ip,
+            local_control_port: 8765,
+            local_control_available: sc500.local_control.available,
+            online: sc500.online,
+            hw: 'sc500d',
+            last_seen_at: sc500.last_seen_at,
+            local_control: sc500.local_control,
+          },
+        });
+      }
+    }
     return res.status(200).json({
       door: mapDoorRow(door),
       device_status: {
@@ -253,44 +281,50 @@ appDoorsRouter.post('/app/doors/:id/open', authRequired, doorCommandRateLimiter,
       const triggerType = (body.trigger_source === 'nfc_tap' || body.source === 'nfc_tap')
         ? 'sc500_nfc_tap_remote'
         : 'sc500_remote';
+      const rawReqId = body.request_id ?? req.headers['x-request-id'] ?? null;
+      const namespacedRequestId = (typeof rawReqId === 'string' && rawReqId.trim())
+        ? `u${reqUserCode}:d${Number(door.id)}:${rawReqId.trim()}`.slice(0, 128)
+        : null;
       const sc500Res = await dispatchSc500RemoteOpen({
         siteCode: Number(door.site_code),
         doorId: Number(door.id),
         target: sc500Target,
         authUser: req.authUser,
-        requestId: body.request_id ?? req.headers['x-request-id'] ?? null,
+        requestId: namespacedRequestId,
         triggerType,
       });
 
-      void (async () => {
-        try {
-          auditLog('door_open_command', {
-            user_code: Number(req.authUser.id),
-            role: req.authUser.role,
-            door_id: Number(door.id),
-            site_code: Number(door.site_code),
-            device_uid: sc500Target.deviceUid,
-            source: triggerType,
-            request_id: sc500Res.requestId,
-          });
-          const apartmentLabel = await apartmentLabelForUser(req.authUser, ['apartment_owner']);
-          await recordDoorAccessLog({
-            siteCode: Number(door.site_code),
-            doorId: Number(door.id),
-            doorName: door.door_name || 'Site Kapisi',
-            userCode: Number(req.authUser.id),
-            userName: req.authUser.full_name || req.authUser.email,
-            userRole: req.authUser.role,
-            apartmentLabel,
-            triggerType,
-            openedAt: new Date(),
-            ipAddress: req.ip,
-            deviceUid: sc500Target.deviceSn,
-          });
-        } catch (err) {
-          console.error('Kapi gecis logu DB kayit hatasi:', err.message);
-        }
-      })();
+      if (sc500Res.duplicate !== true) {
+        void (async () => {
+          try {
+            auditLog('door_open_command', {
+              user_code: Number(req.authUser.id),
+              role: req.authUser.role,
+              door_id: Number(door.id),
+              site_code: Number(door.site_code),
+              device_uid: sc500Target.deviceUid,
+              source: triggerType,
+              request_id: sc500Res.requestId,
+            });
+            const apartmentLabel = await apartmentLabelForUser(req.authUser, ['apartment_owner']);
+            await recordDoorAccessLog({
+              siteCode: Number(door.site_code),
+              doorId: Number(door.id),
+              doorName: door.door_name || 'Site Kapisi',
+              userCode: Number(req.authUser.id),
+              userName: req.authUser.full_name || req.authUser.email,
+              userRole: req.authUser.role,
+              apartmentLabel,
+              triggerType,
+              openedAt: new Date(),
+              ipAddress: req.ip,
+              deviceUid: sc500Target.deviceSn,
+            });
+          } catch (err) {
+            console.error('Kapi gecis logu DB kayit hatasi:', err.message);
+          }
+        })();
+      }
 
       return res.status(202).json({
         ok: true,

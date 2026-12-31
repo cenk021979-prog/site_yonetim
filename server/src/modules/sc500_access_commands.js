@@ -4,6 +4,7 @@
 
 import { EventEmitter } from 'node:events';
 import { pool } from '../db.js';
+import { PlatformError } from './errors.js';
 import {
   COMMAND_ACTIONS,
   DEFAULT_COMMAND_TTL_SEC,
@@ -113,12 +114,25 @@ export async function claimPendingCommands(bridgeId, db = pool) {
  */
 export async function waitForBridgeCommands(bridgeId, { timeoutSec = DEFAULT_COMMAND_WAIT_SEC, signal = null, db = pool } = {}) {
   const safeTimeout = Math.min(Math.max(Number(timeoutSec) || DEFAULT_COMMAND_WAIT_SEC, 1), MAX_COMMAND_WAIT_SEC);
-  const immediate = await claimPendingCommands(bridgeId, db);
+  const evt = eventName(bridgeId);
+  let wokeDuringClaim = false;
+  const onEarlyWake = () => {
+    wokeDuringClaim = true;
+  };
+  wakeEmitter.once(evt, onEarlyWake);
+  let immediate;
+  try {
+    immediate = await claimPendingCommands(bridgeId, db);
+  } finally {
+    wakeEmitter.removeListener(evt, onEarlyWake);
+  }
   if (immediate.length > 0) return immediate;
   if (signal?.aborted) return [];
+  if (wokeDuringClaim) {
+    return claimPendingCommands(bridgeId, db);
+  }
 
   const woke = await new Promise((resolve) => {
-    const evt = eventName(bridgeId);
     let settled = false;
     let timer = null;
 
@@ -157,7 +171,7 @@ export async function completeBridgeCommand(bridge, rawId, body, db = pool) {
   );
   const row = found.rows?.[0];
   if (!row) {
-    throw invalidField('Komut bulunamadı.', 'COMMAND_NOT_FOUND');
+    throw new PlatformError(404, 'COMMAND_NOT_FOUND', 'Komut bulunamadı.');
   }
   if (row.status === 'done' || row.status === 'failed') {
     return { ok: true, duplicate: true };

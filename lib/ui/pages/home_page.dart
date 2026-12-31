@@ -2921,7 +2921,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     final door = _doorControlDoor;
     final isOnline =
-        _doorRuntimeStatus?.mqttConnected == true || _canTryLocalDoorOpenNow;
+        _doorRuntimeStatus?.isCloudOnline == true || _canTryLocalDoorOpenNow;
     final voice = widget.voiceDoorService;
     // Çekmece kapanır, sonra eylem çalışır (diğer menü öğeleriyle aynı).
     VoidCallback act(VoidCallback action) => () {
@@ -2946,6 +2946,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               context,
               door: door,
               isOnline: isOnline,
+              authService: widget.authService,
+            ),
+          ),
+        ),
+      if (door?.hasSc500Device == true)
+        YanMenuAction(
+          icon: Icons.qr_code_rounded,
+          title: 'SC500D Çevrimdışı QR',
+          onTap: act(
+            () => ResidentDoorActions.showSc500OfflineQr(
+              context,
+              door: door,
               authService: widget.authService,
             ),
           ),
@@ -3784,10 +3796,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
-    final hasActiveDevice = doors.any(
-      (d) =>
-          d.assignedDeviceUid != null && d.assignedDeviceUid!.trim().isNotEmpty,
-    );
+    final hasActiveDevice = doors.any((d) => d.hasAnyDevice);
 
     if (!hasActiveDevice) {
       await widget.voiceDoorService!.speak(
@@ -3882,13 +3891,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       if (!mounted || _doorControlDoor?.id != doorId) return null;
 
-      final assignedUid = _doorControlDoor?.assignedDeviceUid?.trim();
+      final assignedUid = _doorControlDoor?.effectiveDeviceUid?.trim();
 
       final hasUid = assignedUid != null && assignedUid.isNotEmpty;
 
       bool localReachable = false;
 
-      if (status?.mqttConnected != true && isWifi && hasUid) {
+      if (status?.isCloudOnline != true && isWifi && hasUid) {
         localReachable = await widget.authService.isDeviceReachableOnLocalWifi(
           assignedUid,
         );

@@ -8,8 +8,15 @@
 // yüklü değilse bilgilendirme sayfası içindir.
 
 import express from 'express';
+import { createRateLimiter } from '../middlewares/rate_limiters.js';
 
 export const sc500NfcPublicRouter = express.Router();
+
+const nfcDoorLandingLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  message: 'Çok fazla istek. Lütfen kısa süre sonra tekrar deneyin.',
+});
 
 const ANDROID_PACKAGE = 'tr.com.gudeteknoloji.siteyonetim';
 const LOCAL_UID_RE = /^[0-9A-Z_-]{4,32}$/;
@@ -78,7 +85,7 @@ sc500NfcPublicRouter.get('/.well-known/apple-app-site-association', (_req, res) 
   return res.status(200).json(buildAppleAppSiteAssociationPayload());
 });
 
-sc500NfcPublicRouter.get('/nfc/door', (req, res) => {
+sc500NfcPublicRouter.get('/nfc/door', nfcDoorLandingLimiter, (req, res) => {
   const rawSite = String(req.query.s ?? '').trim();
   const rawDoor = String(req.query.d ?? '').trim();
   const rawUid = String(req.query.u ?? '').trim().toUpperCase();
@@ -89,7 +96,7 @@ sc500NfcPublicRouter.get('/nfc/door', (req, res) => {
   const valid = siteOk && doorOk && uidOk;
 
   const deepLink = valid
-    ? `sitekapi://open?siteCode=${encodeURIComponent(rawSite)}&doorId=${encodeURIComponent(rawDoor)}`
+    ? `sitekapi://open?siteCode=${encodeURIComponent(rawSite)}&doorId=${encodeURIComponent(rawDoor)}${rawUid ? `&uid=${encodeURIComponent(rawUid)}` : ''}`
     : '';
   const summaryHtml = valid
     ? `<p>Site Kodu: <strong>${escapeHtml(rawSite)}</strong> · Kapı #<strong>${escapeHtml(rawDoor)}</strong>${rawUid ? ` · Cihaz: <code>${escapeHtml(rawUid)}</code>` : ''}</p>
@@ -99,6 +106,11 @@ sc500NfcPublicRouter.get('/nfc/door', (req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
   return res.status(200).send(`<!doctype html>
 <html lang="tr">
 <head>

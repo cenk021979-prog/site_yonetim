@@ -21,7 +21,7 @@ class BridgeConfig:
     http_host: str = "0.0.0.0"
     http_port: int = 8080
     local_api_key: str = ""  # Optional: if set, external Flutter/API clients send Bearer or X-Api-Key
-    cors_allowed_origins: str = "*"
+    cors_allowed_origins: str = "http://127.0.0.1:8080,http://localhost:8080"
 
     # Local UDP door control (SmartKeyPass LOCALCTRL_V2 + LOCALCTRL_V3 compatible)
     local_ctrl_enabled: bool = True
@@ -67,6 +67,10 @@ class BridgeConfig:
     db_path: str = str(BASE_DIR / "sc500_bridge.db")
     photos_dir: str = str(BASE_DIR / "photos")
 
+    # TLS options (always keeps CERT_REQUIRED + check_hostname=True)
+    tls_relax_x509_strict: bool = False
+    tls_ca_bundle: str = ""
+
 
 def _serialize_config_for_disk(cfg: BridgeConfig) -> dict:
     data = asdict(cfg)
@@ -105,6 +109,8 @@ def load_config(path: Path = CONFIG_PATH) -> BridgeConfig:
         "GUDE_API_TOKEN": ("api_token", str),
         "GUDE_OFFLINE_QR_SECRET": ("offline_qr_secret", str),
         "GUDE_CARD_UID_FORMAT": ("card_uid_format", str),
+        "GUDE_TLS_RELAX_X509_STRICT": ("tls_relax_x509_strict", lambda s: s.lower() in ("1", "true", "yes")),
+        "GUDE_TLS_CA_BUNDLE": ("tls_ca_bundle", str),
     }
     for env_key, (attr, caster) in env_map.items():
         if env_key in os.environ and os.environ[env_key] != "":

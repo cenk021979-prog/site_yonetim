@@ -11,6 +11,7 @@ import 'package:site_kapi_kontrol/ui/design/app_dialog.dart';
 import 'package:site_kapi_kontrol/ui/design/app_snack.dart';
 import 'package:site_kapi_kontrol/ui/design/tokens.dart';
 import 'package:site_kapi_kontrol/ui/pages/qr_scan_page.dart';
+import 'package:site_kapi_kontrol/ui/views/sc500_qr_view.dart';
 import 'package:site_kapi_kontrol/ui/widgets/dynamic_qr_pass_modal.dart';
 
 /// Daire sakini kapı eylemleri. Hepsi statiktir; durum çağıranda kalır.
@@ -24,6 +25,42 @@ abstract final class ResidentDoorActions {
   /// "Kurye / Misafir Geçiş Linki Oluştur" görünür mü (sitede izin verilmişse).
   static bool canCreateGuestPass(DoorRecord? door) =>
       door?.canCreateGuestPass == true;
+
+  /// SC500D çevrimdışı TOTP QR ekranını açar (internet yokken önbellekten çalışır).
+  static Future<void> showSc500OfflineQr(
+    BuildContext context, {
+    required DoorRecord? door,
+    required AuthService? authService,
+  }) async {
+    if (door == null || authService == null) return;
+    final cred = await authService.getSc500CredentialForDoor(
+      door.siteCode,
+      door.id,
+    );
+    if (!context.mounted) return;
+    if (cred == null) {
+      AppSnack.show(
+        context,
+        'Bu kapı için tanımlı SC500D çevrimdışı QR anahtarı bulunamadı.',
+        kind: AppSnackKind.error,
+        duration: const Duration(seconds: 3),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => Sc500QrView(
+          credential: cred,
+          doorName: door.doorName,
+          onRefresh: () => authService.getSc500CredentialForDoor(
+            door.siteCode,
+            door.id,
+            refresh: true,
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Cihaz çevrimdışıyken kısa uyarı.
   static void showOfflineWarning(BuildContext context, DoorRecord? door) {

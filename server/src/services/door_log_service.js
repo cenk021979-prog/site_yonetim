@@ -366,7 +366,7 @@ export const INSERT_LOG_NATURAL_KEY_SQL = `
 export const LOCAL_OPEN_DEDUPE_WINDOW_SEC = 15;
 export const LOCAL_OPEN_APP_TRIGGER = 'local_wifi';
 // Cihazin yerel acma loglarinda gorulebilen tetikleyiciler (su an firmware yalniz local_udp yazar).
-export const LOCAL_OPEN_DEVICE_TRIGGERS = ['local_udp', 'local_wifi', 'local_http'];
+export const LOCAL_OPEN_DEVICE_TRIGGERS = ['local_udp', 'local_wifi', 'local_http', 'sc500_app_local', 'sc500_nfc_tap_local'];
 const LOCAL_TRIGGER_SQL_LIST = LOCAL_OPEN_DEVICE_TRIGGERS.map((trigger) => `'${trigger}'`).join(', ');
 const MAX_RECONCILE_PER_BATCH = 50;
 const RECONCILE_WARN_INTERVAL_MS = 5 * 60 * 1000;

@@ -105,6 +105,10 @@ class NfcDoorTapDebouncer {
     return true;
   }
 
+  void reset(NfcDoorTagPayload tag) {
+    _lastByKey.remove('${tag.siteCode}:${tag.doorId}');
+  }
+
   void clear() => _lastByKey.clear();
 }
 
@@ -218,6 +222,7 @@ class NfcDoorTapOrchestrator {
       // Önbellek okunamadı.
     }
 
+    debouncer.reset(tag);
     return const NfcDoorTapResult(
       outcome: NfcDoorTapOutcome.failed,
       message: 'Kapı açılamadı. Wi-Fi bağlantınızı kontrol edin.',

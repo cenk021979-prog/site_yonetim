@@ -87,6 +87,10 @@ class _Sc500QrViewState extends State<Sc500QrView> {
   Widget build(BuildContext context) {
     final qr = _currentQr;
     final theme = Theme.of(context);
+    final now = DateTime.now();
+    final expired = _cred.isExpiredAt(now);
+    final notYetValid = _cred.isNotYetValidAt(now);
+    final blocked = expired || notYetValid;
     final period = (qr?.periodSeconds ?? 30).toDouble();
     final remaining = qr?.remainingSeconds ?? 0;
     final progress = (remaining / period).clamp(0.0, 1.0);
@@ -126,70 +130,92 @@ class _Sc500QrViewState extends State<Sc500QrView> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.black12),
+                    if (blocked) ...[
+                      Icon(
+                        expired ? Icons.event_busy_rounded : Icons.schedule_rounded,
+                        size: 64,
+                        color: theme.colorScheme.error,
                       ),
-                      child: qr == null
-                          ? SizedBox(width: maxQrSize, height: maxQrSize)
-                          : QrImageView(
-                              data: qr.qr,
-                              version: QrVersions.auto,
-                              size: maxQrSize,
-                              backgroundColor: Colors.white,
-                              gapless: true,
-                            ),
-                    ),
-                    const SizedBox(height: 16),
-                    LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 6,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.timer_outlined, size: 18),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            '$remaining sn sonra yenilenecek',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium,
-                          ),
+                      const SizedBox(height: 16),
+                      Text(
+                        expired
+                            ? 'QR geçiş yetkinizin süresi dolmuş.'
+                            : 'QR geçiş yetkiniz henüz başlamadı.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: _refreshing ? null : _handleRefresh,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Yenile'),
+                      ),
+                    ] else ...[
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: Colors.black12),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(12),
+                        child: qr == null
+                            ? SizedBox(width: maxQrSize, height: maxQrSize)
+                            : QrImageView(
+                                data: qr.qr,
+                                version: QrVersions.auto,
+                                size: maxQrSize,
+                                backgroundColor: Colors.white,
+                                gapless: true,
+                              ),
                       ),
-                      child: Row(
+                      const SizedBox(height: 16),
+                      LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 6,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            Icons.shield_outlined,
-                            size: 20,
-                            color: theme.colorScheme.primary,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
+                          const Icon(Icons.timer_outlined, size: 18),
+                          const SizedBox(width: 6),
+                          Flexible(
                             child: Text(
-                              'Bu kod internetsiz çalışır, kişiye özeldir ve tek kullanımlıktır. Ekran görüntüsü paylaşmayın.',
-                              style: theme.textTheme.bodySmall,
+                              '$remaining sn sonra yenilenecek',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium,
                             ),
                           ),
                         ],
                       ),
-                    ),
+                      const SizedBox(height: 16),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.shield_outlined,
+                              size: 20,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Bu kod internetsiz çalışır, kişiye özeldir ve tek kullanımlıktır. Ekran görüntüsü paylaşmayın.',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Text(
                       '${_cred.siteName} · #${_cred.enrollid}',

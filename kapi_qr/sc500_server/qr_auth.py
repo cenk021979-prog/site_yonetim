@@ -8,6 +8,9 @@ from datetime import datetime
 from storage import BridgeStorage
 
 
+_PLACEHOLDER_QR_SECRETS = {"", "CHANGE-ME-SHARED-HMAC-SECRET", "CHANGE-ME", "BURAYA_UZAK_SUNUCU_TOKEN"}
+
+
 @dataclass
 class QRDecision:
     access: int  # 1 = open door, 0 = deny
@@ -96,6 +99,7 @@ def verify_qr(
     legacy_shared_qr_enabled: bool = False,
     expected_site_code: str = "",
     now_ts: float | None = None,
+    remote_enabled: bool = False,
 ) -> QRDecision:
     qr = (qr_raw or "").strip()
     if not qr:
@@ -134,6 +138,10 @@ def verify_qr(
             return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Henuz Baslamadi", "user_not_yet_valid")
         if user.get("valid_to") and now_s > user["valid_to"]:
             return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Uyelik Suresi Doldu", "user_expired")
+        max_u = int(user.get("max_uses") or 0)
+        used_c = int(user.get("used_count") or 0)
+        if max_u > 0 and used_c >= max_u:
+            return QRDecision(0, enrollid, user["name"] or f"Uye #{enrollid}", "Kullanim Limiti Doldu", "user_max_uses")
 
         user_secret = str(user.get("totp_secret") or "").strip()
         if not user_secret:
@@ -147,12 +155,17 @@ def verify_qr(
         if not storage.consume_totp_step(enrollid, step, now_ts=ts):
             return QRDecision(0, enrollid, "Kullanildi", "QR Zaten Kullanildi", "gq1_replay")
 
+        if max_u > 0:
+            storage.increment_user_use(enrollid)
+
         return QRDecision(1, enrollid, user["name"] or f"Uye #{enrollid}", "Hosgeldiniz", "gq1_ok")
 
     # 1. Legacy shared-secret 30s TOTP QR (disabled by default in F3)
     if len(parts) == 4 and parts[0] == f"{offline_qr_prefix}30":
         if not legacy_shared_qr_enabled:
             return QRDecision(0, 0, "Yetkisiz", "Eski QR Devre Disi", "legacy_shared_qr_disabled")
+        if (offline_qr_secret or "").strip() in _PLACEHOLDER_QR_SECRETS:
+            return QRDecision(0, 0, "Yetkisiz", "Eski QR Anahtari Guvensiz", "legacy_placeholder_secret")
         tag, uid_s, step_s, sig = parts
         try:
             enrollid = int(uid_s)
@@ -187,6 +200,8 @@ def verify_qr(
     if len(parts) == 5 and parts[0] == offline_qr_prefix:
         if not legacy_shared_qr_enabled:
             return QRDecision(0, 0, "Yetkisiz", "Eski QR Devre Disi", "legacy_shared_qr_disabled")
+        if (offline_qr_secret or "").strip() in _PLACEHOLDER_QR_SECRETS:
+            return QRDecision(0, 0, "Yetkisiz", "Eski QR Anahtari Guvensiz", "legacy_placeholder_secret")
         prefix, uid_s, exp_s, nonce, sig = parts
         try:
             enrollid = int(uid_s)
@@ -233,8 +248,8 @@ def verify_qr(
         storage.increment_qrcode_use(qr)
         return QRDecision(1, rec["enrollid"], rec["username"], rec["message"], "db_ok")
 
-    # 4. Optional test mode (allow any QR)
-    if storage.get_setting("allow_all_qr", "0") == "1":
+    # 4. Optional local test mode (allow any QR) — NEVER permitted when remote_enabled=True
+    if not remote_enabled and storage.get_setting("allow_all_qr", "0") == "1":
         return QRDecision(1, 999, "Test QR", "Gecis Onaylandi", "test_mode_allow_all")
 
     return QRDecision(0, 0, "Yetkisiz", "Gecersiz QR", "not_found")

@@ -10,6 +10,7 @@ import { pool } from '../db.js';
 import { actorFromAuthUser, recordAudit } from './audit_service.js';
 import { escapeLike, foldSql, foldText, parsePositiveId } from './people_common.js';
 import { isModuleActiveOnPlatform } from './platform_modules_schema.js';
+import { bumpSc500EnrollmentForCardChange, enqueueSyncNowForSite } from './sc500_access_service.js';
 import {
   CARD_ACCESS_MODULE,
   accountDeleted,
@@ -149,7 +150,7 @@ async function readManagerCard(client, siteCode, cardId) {
 /** POST /manager/sites/:siteCode/access-cards -> 201 { item }. */
 export async function createAccessCard({ siteCode, actor, body }) {
   const input = parseCreateInput(body);
-  return withCardTransaction(siteCode, async (client) => {
+  const result = await withCardTransaction(siteCode, async (client) => {
     const userCode = await lockActiveUser(client, actor);
     const person = await client.query(`SELECT id FROM site_people WHERE id = $1 AND site_code = $2 AND is_active = TRUE FOR KEY SHARE`, [input.personId, siteCode]);
     if (!person.rows?.[0]) throw personNotFound();
@@ -167,22 +168,48 @@ export async function createAccessCard({ siteCode, actor, body }) {
     await audit(client, actor, 'access_card.created', siteCode, cardId, { person_id: input.personId, uid_suffix: cardUidSuffix(input.cardUid) });
     return { item: await readManagerCard(client, siteCode, cardId) };
   });
+  try {
+    if (await isModuleActiveOnPlatform('sc500_access')) {
+      const synced = await bumpSc500EnrollmentForCardChange(pool, { siteCode, personId: input.personId, ensureEnrollment: true });
+      if (synced) {
+        await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'card_created' });
+      }
+    }
+  } catch (error) {
+    console.error('[card_access] SC500D kart olusturma senkronu basarisiz:', error?.code || error?.name || 'error');
+  }
+  return result;
 }
 
 /** POST /manager/sites/:siteCode/access-cards/:id/revoke -> { item }. Kayıt kalır; zaten iptal 409 INVALID_STATE. */
 export async function revokeAccessCard({ siteCode, actor, rawId }) {
   const cardId = parsePositiveId(rawId);
   if (cardId === null) throw cardNotFound();
-  return withCardTransaction(siteCode, async (client) => {
+  let revokedPersonId = null;
+  const result = await withCardTransaction(siteCode, async (client) => {
     await lockActiveUser(client, actor);
     const found = await client.query(`SELECT id, person_id, card_uid, is_active FROM access_cards WHERE id = $1 AND site_code = $2 FOR UPDATE`, [cardId, siteCode]);
     const card = found.rows?.[0];
     if (!card) throw cardNotFound();
     if (card.is_active !== true) throw invalidState();
+    revokedPersonId = Number(card.person_id);
     await client.query(`UPDATE access_cards SET is_active = FALSE, revoked_at = NOW(), updated_at = NOW() WHERE id = $1 AND site_code = $2`, [cardId, siteCode]);
-    await audit(client, actor, 'access_card.revoked', siteCode, cardId, { person_id: Number(card.person_id), uid_suffix: cardUidSuffix(card.card_uid) });
+    await audit(client, actor, 'access_card.revoked', siteCode, cardId, { person_id: revokedPersonId, uid_suffix: cardUidSuffix(card.card_uid) });
     return { item: await readManagerCard(client, siteCode, cardId) };
   });
+  if (revokedPersonId !== null) {
+    try {
+      if (await isModuleActiveOnPlatform('sc500_access')) {
+        const synced = await bumpSc500EnrollmentForCardChange(pool, { siteCode, personId: revokedPersonId, ensureEnrollment: false });
+        if (synced) {
+          await enqueueSyncNowForSite(siteCode, { requestedBy: actorFromAuthUser(actor).userCode, reason: 'card_revoked' });
+        }
+      }
+    } catch (error) {
+      console.error('[card_access] SC500D kart iptal senkronu basarisiz:', error?.code || error?.name || 'error');
+    }
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------

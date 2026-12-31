@@ -8,7 +8,7 @@ import { recordAudit } from '../modules/audit_service.js';
 import { assertJoinIdentitySafe, findPossibleExistingAccount } from '../modules/identity_duplicate_service.js';
 import { mapUserRow, normalizeEmail } from '../utils/helpers.js';
 import { PG_INT4_MAX, isValidEmail, parsePositiveId } from '../utils/validators.js';
-import { rotateTokensForDevices, rotateTokensForSite } from './local_token_service.js';
+import { rotateSc500TokensForDoor, rotateTokensForDevices, rotateTokensForSite } from './local_token_service.js';
 import { managementTypeLabel, resolveManagementTypeInput } from '../modules/management_types.js';
 import { managementTerms } from '../modules/management_type_terms.js';
 import { pendingConsentsJson, recordConsents, sanitizeStoredConsents } from '../modules/legal_consent_service.js';
@@ -2948,6 +2948,11 @@ export async function setDoorAccessOverride({
       deviceIds: [door.assigned_device_id],
       reason: 'door_permission_reset',
     });
+    await rotateSc500TokensForDoor({
+      siteCode: door.site_code,
+      doorId: door.id,
+      reason: 'door_permission_reset',
+    });
     return {
       ok: true,
       action: 'RESET',
@@ -2958,6 +2963,11 @@ export async function setDoorAccessOverride({
   if (overrideRevokesAccess(boolAllowed)) {
     await rotateTokensForDevices({
       deviceIds: [door.assigned_device_id],
+      reason: 'door_permission_denied',
+    });
+    await rotateSc500TokensForDoor({
+      siteCode: door.site_code,
+      doorId: door.id,
       reason: 'door_permission_denied',
     });
   }
@@ -3099,6 +3109,11 @@ export async function setBulkDoorAccessOverride({
   if (overrideRevokesAccess(allowFlag)) {
     await rotateTokensForDevices({
       deviceIds: [door.assigned_device_id],
+      reason: 'door_permission_bulk_revoked',
+    });
+    await rotateSc500TokensForDoor({
+      siteCode: door.site_code,
+      doorId: door.id,
       reason: 'door_permission_bulk_revoked',
     });
   }

@@ -24,6 +24,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 
 LOCAL_CTRL_DEFAULT_PORT = 8765
@@ -371,7 +372,7 @@ class LocalCtrlV2Server:
         sent = 0
         broadcasts = _discover_broadcast_addresses()
         for dev in self._bound_devices():
-            if not dev["token"]:
+            if not dev["token"] or not dev["online"]:
                 continue
             payload = self.build_beacon_payload(dev)
             raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -464,6 +465,7 @@ class LocalCtrlV2Server:
                     "hw": "sc500d",
                     "port": self.port,
                     "proto": self._supported_protos(),
+                    "online": dev["online"],
                 },
                 addr,
             )
@@ -535,6 +537,24 @@ class LocalCtrlV2Server:
                         addr,
                     )
                     return
+            if self.storage and hasattr(self.storage, "get_user_by_user_code"):
+                u_row = self.storage.get_user_by_user_code(user_code_int)
+                if u_row is not None:
+                    if int(u_row.get("deleted") or 0) == 1 or int(u_row.get("enabled", 1) or 0) == 0:
+                        self._send_json(
+                            self._with_nonce({"ok": False, "error": "user_revoked", "device_uid": uid}, nonce),
+                            addr,
+                        )
+                        return
+                    now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    vf = str(u_row.get("valid_from") or "").strip()
+                    vt = str(u_row.get("valid_to") or "").strip()
+                    if (vf and now_s < vf) or (vt and now_s > vt):
+                        self._send_json(
+                            self._with_nonce({"ok": False, "error": "unauthorized", "device_uid": uid}, nonce),
+                            addr,
+                        )
+                        return
 
         ch_ok = _is_lower_hex(ch, CH_LENGTH)
         sig_ok = _is_lower_hex(sig, SIG_LENGTH)

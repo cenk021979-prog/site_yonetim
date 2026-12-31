@@ -62,6 +62,7 @@ def redact_text(text: str) -> str:
 def redact_payload(obj: Any) -> Any:
     if isinstance(obj, dict):
         cmd = str(obj.get("cmd") or "").strip().lower()
+        ret = str(obj.get("ret") or "").strip().lower()
         bnum = obj.get("backupnum")
         out: dict[str, Any] = {}
         for k, v in obj.items():
@@ -70,7 +71,7 @@ def redact_payload(obj: Any) -> Any:
                 out[k] = "***"
             elif kl in _CARD_KEYS and v not in (None, ""):
                 out[k] = mask_card(v)
-            elif cmd == "setuserinfo" and kl == "record" and bnum in (10, 11, 50):
+            elif (cmd == "setuserinfo" or ret == "getuserinfo") and kl == "record" and bnum in (10, 11, 50):
                 out[k] = mask_card(v) if bnum == 11 else "***"
             elif cmd == "sendqrcode" and kl == "record" and isinstance(v, str):
                 out[k] = redact_text(v)

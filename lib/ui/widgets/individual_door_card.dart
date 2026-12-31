@@ -72,9 +72,8 @@ class IndividualDoorCardModel {
     DoorRecord door, {
     required bool isOpening,
   }) {
-    final uid = door.assignedDeviceUid;
-    final isAssigned = uid != null && uid.isNotEmpty;
-    final isOnline = door.assignedDeviceIsOnline == true;
+    final isAssigned = door.hasAnyDevice;
+    final isOnline = door.assignedDeviceIsOnline == true || door.sc500Online == true;
 
     final IndividualDoorDeviceStatus status;
     final String statusLabel;

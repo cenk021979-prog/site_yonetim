@@ -116,5 +116,23 @@ void main() {
       expect(cleared, isEmpty);
       expect(await service.loadCachedCredentials(), isEmpty);
     });
+
+    test('isValidAt enforces both validFrom and validTo bounds', () {
+      final cred = Sc500QrCredential(
+        siteCode: 1001,
+        siteName: 'Gül Sitesi',
+        enrollid: 7,
+        kind: 'resident',
+        secret: '00112233445566778899aabbccddeeff00112233',
+        doors: const <Sc500DoorRef>[],
+        validFrom: DateTime.utc(2026, 12, 31, 10, 0),
+        validTo: DateTime.utc(2026, 12, 31, 12, 0),
+      );
+      expect(cred.isNotYetValidAt(DateTime.utc(2026, 12, 31, 9, 59)), isTrue);
+      expect(cred.isValidAt(DateTime.utc(2026, 12, 31, 9, 59)), isFalse);
+      expect(cred.isValidAt(DateTime.utc(2026, 12, 31, 11, 0)), isTrue);
+      expect(cred.isExpiredAt(DateTime.utc(2026, 12, 31, 12, 1)), isTrue);
+      expect(cred.isValidAt(DateTime.utc(2026, 12, 31, 12, 1)), isFalse);
+    });
   });
 }

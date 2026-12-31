@@ -111,6 +111,18 @@ export async function runDatabaseCleanup(db = pool) {
     `);
     stats.oldDoorLogsCleaned = delDoors.rowCount || 0;
 
+    // 5b. SC500D köprü olayları (30 gün) ve tamamlanmış/süresi dolmuş komutlar (7 gün)
+    try {
+      await db.query(`DELETE FROM sc500_bridge_events WHERE created_at < NOW() - INTERVAL '30 days'`);
+      await db.query(`
+        DELETE FROM sc500_bridge_commands
+        WHERE created_at < NOW() - INTERVAL '7 days'
+          AND status IN ('done', 'failed', 'expired')
+      `);
+    } catch (error) {
+      console.error('[Maintenance Cleanup] sc500 temizligi atlandi:', error?.code || 'hata');
+    }
+
     // 6-7. (Kaldırıldı) Yetim kayıt silme ve yedek tablo DROP işlemleri:
     //    İlgili tabloların tümü ON DELETE CASCADE yabancı anahtarlıdır (yetim kayıt oluşamaz) ve
     //    NOT IN tabanlı toplu silmeler/DROP TABLE bakım servisinin yetkisi değildir.

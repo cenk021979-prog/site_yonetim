@@ -466,6 +466,13 @@ export function mapDoorRow(row) {
     block_id: row.block_id ? Number(row.block_id) : null,
     block_name: row.block_name || null,
     created_at: row.created_at,
+    ...(row.sc500_local_uid
+      ? {
+          sc500_local_uid: row.sc500_local_uid,
+          sc500_online: Boolean(row.sc500_online),
+          hw: row.hw || 'sc500d',
+        }
+      : {}),
   };
 }
 

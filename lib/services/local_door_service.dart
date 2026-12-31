@@ -62,11 +62,19 @@ class LocalDoorOpenResult {
     required this.ok,
     required this.ip,
     required this.message,
+    this.revoked = false,
   });
 
   final bool ok;
   final String? ip;
   final String message;
+  final bool revoked;
+}
+
+enum _UdpOpenOutcome {
+  opened,
+  revoked,
+  noReply,
 }
 
 class CachedDeviceLocation {
@@ -765,44 +773,68 @@ class LocalDoorService {
     final targetIp = access.ip?.trim();
 
     try {
-      final wifiAddr = await _getWifiAddress();
-      debugPrint(
-        '[YerelKapi] Başlatıldı -> Cihaz: $targetUid, Kayıtlı IP: $targetIp, Telefon Wi-Fi: ${wifiAddr?.address}',
-      );
-
-      // 0. SIFIR GECİKME ÖNCELİĞİ: Canlı Beacon Önbelleğindeki Doğrulanmış IP (0 ms Keşif)
-      final cached = getCachedDevice(targetUid);
-      final effectiveIp = (cached != null &&
-              cached.isFresh &&
-              targetFilter(cached.ip))
-          ? cached.ip
-          : null;
-
-      if (effectiveIp != null) {
-        debugPrint('[YerelKapi] Canlı beacon önbelleği kullanılıyor -> $effectiveIp');
-        final udpOpened = await _directUdpOpen(
-          effectiveIp,
-          access,
-          wifiAddress: wifiAddr,
-          triggerSource: triggerSource,
+      return await _withWifiBound(() async {
+        final wifiAddr = await _getWifiAddress();
+        debugPrint(
+          '[YerelKapi] Başlatıldı -> Cihaz: $targetUid, Kayıtlı IP: $targetIp, Telefon Wi-Fi: ${wifiAddr?.address}',
         );
-        if (udpOpened) {
-          debugPrint('[YerelKapi] Canlı önbellek ile komut iletildi, cihaz yanıt verdi ($effectiveIp)');
-          return LocalDoorOpenResult(
-            ok: true,
-            ip: effectiveIp,
-            message: 'Komut yerel ağdan iletildi, cihaz yanıt verdi.',
-          );
-        }
-      }
 
-      // Canlı beacon yoksa veya 150ms'de yanıt vermediyse: Kullanıcıyı ASLA bekletme, anında buluta devret!
-      debugPrint('[YerelKapi] Yerel ağda canlı cihaz bulunamadı/yanıt vermedi -> Anında buluta devrediliyor.');
-      return const LocalDoorOpenResult(
-        ok: false,
-        ip: null,
-        message: 'Yerel ağ yanıt vermedi, bulut üzerinden açılıyor.',
-      );
+        // 0. SIFIR GECİKME ÖNCELİĞİ: Canlı Beacon Önbelleğindeki Doğrulanmış IP (0 ms Keşif)
+        final cached = getCachedDevice(targetUid);
+        String? effectiveIp = (cached != null &&
+                cached.isFresh &&
+                targetFilter(cached.ip))
+            ? cached.ip
+            : null;
+
+        if (effectiveIp == null) {
+          final discoveredIp = await _discoverDeviceIpViaUdp(
+            targetUid,
+            wifiAddress: wifiAddr,
+          );
+          if (discoveredIp != null && targetFilter(discoveredIp)) {
+            effectiveIp = discoveredIp;
+          } else if (targetIp != null &&
+              targetIp.isNotEmpty &&
+              targetFilter(targetIp)) {
+            effectiveIp = targetIp;
+          }
+        }
+
+        if (effectiveIp != null) {
+          debugPrint('[YerelKapi] Hedef IP kullanılıyor -> $effectiveIp');
+          final udpOutcome = await _directUdpOpen(
+            effectiveIp,
+            access,
+            wifiAddress: wifiAddr,
+            triggerSource: triggerSource,
+          );
+          if (udpOutcome == _UdpOpenOutcome.opened) {
+            debugPrint('[YerelKapi] Komut iletildi, cihaz yanıt verdi ($effectiveIp)');
+            return LocalDoorOpenResult(
+              ok: true,
+              ip: effectiveIp,
+              message: 'Komut yerel ağdan iletildi, cihaz yanıt verdi.',
+            );
+          }
+          if (udpOutcome == _UdpOpenOutcome.revoked) {
+            return LocalDoorOpenResult(
+              ok: false,
+              revoked: true,
+              ip: effectiveIp,
+              message: 'Erişim yetkiniz iptal edilmiş.',
+            );
+          }
+        }
+
+        // Canlı beacon / keşif yoksa veya 150ms'de yanıt vermediyse: buluta devret.
+        debugPrint('[YerelKapi] Yerel ağda canlı cihaz bulunamadı/yanıt vermedi -> Anında buluta devrediliyor.');
+        return const LocalDoorOpenResult(
+          ok: false,
+          ip: null,
+          message: 'Yerel ağ yanıt vermedi, bulut üzerinden açılıyor.',
+        );
+      });
     } catch (_) {
       return const LocalDoorOpenResult(
         ok: false,
@@ -928,7 +960,7 @@ class LocalDoorService {
   /// ([CachedDeviceLocation.freshChallenge]); yoksa/eskiyse boş gönderilir ve cihaz `challenge` hatasıyla güncel
   /// değeri döndürür → aynı soketten TEK yeniden deneme (her denemede 150 ms bekleme penceresi).
   /// Kesin ret (`unauthorized`, `role_mesgul` vb.) yeniden denenmez; çağıran buluta düşer.
-  Future<bool> _directUdpOpen(
+  Future<_UdpOpenOutcome> _directUdpOpen(
     String ip,
     LocalDoorAccess access, {
     InternetAddress? wifiAddress,
@@ -937,7 +969,7 @@ class LocalDoorService {
     final targetUid = access.deviceUid.trim().toUpperCase();
     // C4: token veya v3 kimliği olmadan açma paketi ASLA gönderilmez; hedef yalnızca özel ağ adresi olabilir.
     if ((!access.hasToken && !access.hasV3Credentials) || !targetFilter(ip)) {
-      return false;
+      return _UdpOpenOutcome.noReply;
     }
     final targetPort = _sanitizePort(access.port);
     final targetAddress = InternetAddress(ip);
@@ -960,7 +992,7 @@ class LocalDoorService {
     final cached = getCachedDevice(targetUid);
     final useV3 = (cached?.supportsV3 ?? false) && access.hasV3Credentials;
     if (!useV3 && !access.hasToken) {
-      return false;
+      return _UdpOpenOutcome.noReply;
     }
     var challenge = (cached != null && cached.ip == ip) ? (cached.freshChallenge ?? '') : '';
     var retried = false;
@@ -1006,13 +1038,13 @@ class LocalDoorService {
       return utf8.encode(jsonEncode(payload));
     }
 
-    final completer = Completer<bool>();
+    final completer = Completer<_UdpOpenOutcome>();
     final activeSockets = <RawDatagramSocket>[];
     Timer? deadline;
     void armDeadline() {
       deadline?.cancel();
       deadline = Timer(const Duration(milliseconds: 150), () {
-        if (!completer.isCompleted) completer.complete(false);
+        if (!completer.isCompleted) completer.complete(_UdpOpenOutcome.noReply);
       });
     }
 
@@ -1044,7 +1076,7 @@ class LocalDoorService {
           )) {
             debugPrint('[YerelKapi] UDP açma yanıtı doğrulandı ($ip)');
             _storeChallenge(targetUid, null); // cihaz başarılı açmada challenge'ı yeniler
-            if (!completer.isCompleted) completer.complete(true);
+            if (!completer.isCompleted) completer.complete(_UdpOpenOutcome.opened);
             return;
           }
           if (_isUserRevokedReply(
@@ -1054,7 +1086,7 @@ class LocalDoorService {
             expectedUid: targetUid,
             nonce: nonce,
           )) {
-            if (!completer.isCompleted) completer.complete(false);
+            if (!completer.isCompleted) completer.complete(_UdpOpenOutcome.revoked);
             return;
           }
           if (!retried && !completer.isCompleted) {
@@ -1087,7 +1119,7 @@ class LocalDoorService {
       return await completer.future;
     } catch (e) {
       debugPrint('[YerelKapi] UDP Açma hatası: $e');
-      return false;
+      return _UdpOpenOutcome.noReply;
     } finally {
       deadline?.cancel();
       for (final s in activeSockets) {
