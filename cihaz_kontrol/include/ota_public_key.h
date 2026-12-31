@@ -6,7 +6,7 @@
 // =====================================================================================================================
 //  OTA IMZA GENEL ANAHTARI (Ed25519, 32 bayt)
 //
-//  DURUM: YER TUTUCU  (gercek anahtar henuz yerlestirilmedi)
+//  DURUM: GERCEK ANAHTAR  (parmak izi 7c10b8ceb01e8dc1; cihaz acilista seriye ayni parmak izini yazar)
 //
 //  Bu dosyada YALNIZ GENEL (public) anahtar bulunur; sir degildir. OZEL (private) ANAHTAR ASLA bu depoya, bu dosyaya, bir gunluge
 //  ya da bir teste yazilmaz: imzalayan makinede, depo DISINDA saklanir (docs/OTA_IMZA_CIHAZ.md).
@@ -28,9 +28,9 @@
 //  yayin oncesi 3. adim ZORUNLUDUR.
 // =====================================================================================================================
 inline constexpr uint8_t OTA_IMZA_GENEL_ANAHTAR[32] = {
-  // ASCII "OTA-PUBLIC-KEY-NOT-SET-REPLACE!!" (gecerli bir anahtar DEGILDIR)
-  0x4f, 0x54, 0x41, 0x2d, 0x50, 0x55, 0x42, 0x4c, 0x49, 0x43, 0x2d, 0x4b, 0x45, 0x59, 0x2d, 0x4e,
-  0x4f, 0x54, 0x2d, 0x53, 0x45, 0x54, 0x2d, 0x52, 0x45, 0x50, 0x4c, 0x41, 0x43, 0x45, 0x21, 0x21,
+  // Ed25519 genel anahtari (sir degildir; ozel anahtar depo disindadir)
+  0xd3, 0x12, 0x6f, 0xcd, 0x26, 0x97, 0x26, 0x03, 0xa4, 0x30, 0xad, 0xe4, 0x52, 0xb7, 0x01, 0xb3,
+  0x53, 0xf8, 0x53, 0x73, 0xff, 0x97, 0xf7, 0x53, 0x75, 0xfa, 0x5b, 0x4e, 0x4a, 0xfd, 0x51, 0xa6,
 };
 
 #endif
