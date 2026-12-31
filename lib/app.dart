@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:site_kapi_kontrol/l10n/gen/app_localizations.dart';
 import 'package:site_kapi_kontrol/services/locale_service.dart';
@@ -20,6 +21,7 @@ import 'package:site_kapi_kontrol/services/door_widget_service.dart';
 import 'package:site_kapi_kontrol/services/easy_view_service.dart';
 import 'package:site_kapi_kontrol/services/local_door_service.dart';
 import 'package:site_kapi_kontrol/services/network_service.dart';
+import 'package:site_kapi_kontrol/services/nfc_door_tag_service.dart';
 import 'package:site_kapi_kontrol/services/quick_actions_service.dart';
 import 'package:site_kapi_kontrol/services/theme_service.dart';
 import 'package:site_kapi_kontrol/services/view_mode_service.dart';
@@ -39,6 +41,7 @@ import 'package:site_kapi_kontrol/ui/pages/home_page.dart';
 import 'package:site_kapi_kontrol/ui/pages/login_page.dart';
 import 'package:site_kapi_kontrol/ui/pages/no_internet_page.dart';
 import 'package:site_kapi_kontrol/ui/views/legal_consent_gate.dart';
+import 'package:site_kapi_kontrol/ui/views/sc500_qr_view.dart';
 import 'package:site_kapi_kontrol/ui/widgets/context_strip.dart' show ContextApartment;
 import 'package:site_kapi_kontrol/ui/widgets/dynamic_qr_pass_modal.dart';
 import 'package:site_kapi_kontrol/ui/widgets/trial_banner.dart';
@@ -260,8 +263,51 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         _doorPanelRequests.request();
         await _showQrModalForAction(action);
         break;
+      case DeepLinkActionType.nfcTapDoor:
+        _doorPanelRequests.request();
+        await _handleNfcDoorTap(action);
+        break;
       case DeepLinkActionType.showDoorPanel:
         break; // yukarıda işlendi
+    }
+  }
+
+  Future<void> _handleNfcDoorTap(DeepLinkAction action) async {
+    final siteCode = action.siteCode;
+    final doorId = action.doorId;
+    if (siteCode == null || doorId == null) {
+      _showFeedback('Geçersiz NFC kapı etiketi.');
+      return;
+    }
+    unawaited(HapticFeedback.mediumImpact());
+    final result = await _authService.handleNfcDoorTap(
+      NfcDoorTagPayload(
+        siteCode: siteCode,
+        doorId: doorId,
+        localUid: action.localUid,
+      ),
+    );
+    if (result.outcome == NfcDoorTapOutcome.debounced) {
+      return;
+    }
+    _showFeedback(result.message);
+    if (result.outcome == NfcDoorTapOutcome.fallbackQr &&
+        result.qrCredential != null) {
+      final ctx = _navigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        final doorName = result.qrCredential!.doors
+            .where((d) => d.doorId == doorId)
+            .map((d) => d.doorName)
+            .firstOrNull;
+        await Navigator.of(ctx).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => Sc500QrView(
+              credential: result.qrCredential!,
+              doorName: doorName,
+            ),
+          ),
+        );
+      }
     }
   }
 

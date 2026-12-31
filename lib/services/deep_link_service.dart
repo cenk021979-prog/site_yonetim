@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:app_links/app_links.dart';
 import 'package:site_kapi_kontrol/models/door_record.dart';
+import 'package:site_kapi_kontrol/services/nfc_door_tag_service.dart';
 
 enum DeepLinkActionType {
   openDoorById,
@@ -13,6 +14,9 @@ enum DeepLinkActionType {
   /// Yalnız "Kapılar" sayfasını açar (kapı AÇMAZ): Android kapı widget'ının gövdesine / başlığına dokunuş
   /// (`sitekapi://door_control`). "Panel" artık modül vitrini olduğundan uygulama kapı panelinde açılsın diye.
   showDoorPanel,
+
+  /// Pasif NFC kapı etiketi (`https://api.gudeteknoloji.com.tr/nfc/door?s=&d=&u=`).
+  nfcTapDoor,
 }
 
 class DeepLinkAction {
@@ -23,18 +27,23 @@ class DeepLinkAction {
   /// Çok-siteli kullanıcıda kapıyı netleştirmek için (isteğe bağlı).
   final int? siteCode;
 
+  /// Pasif NFC etiketinden gelen opsiyonel sanal cihaz kimliği (`u`).
+  final String? localUid;
+
   const DeepLinkAction({
     required this.type,
     this.doorId,
     this.doorIndex,
     this.siteCode,
+    this.localUid,
   });
 
   /// Bu eylem bir kapıyı AÇAR mı? (kullanıcı onayı gerektirir)
   bool get opensDoor =>
       type == DeepLinkActionType.openDoorById ||
       type == DeepLinkActionType.openDoorByIndex ||
-      type == DeepLinkActionType.openFirstDoor;
+      type == DeepLinkActionType.openFirstDoor ||
+      type == DeepLinkActionType.nfcTapDoor;
 }
 
 /// Bir deep link eyleminin kullanıcının kapılarıyla eşleşme durumu.
@@ -85,6 +94,7 @@ class DeepLinkDoorResolver {
     switch (action.type) {
       case DeepLinkActionType.openDoorById:
       case DeepLinkActionType.showQrForDoor:
+      case DeepLinkActionType.nfcTapDoor:
         final id = action.doorId;
         if (id == null) {
           return const DeepLinkDoorResolution(DeepLinkDoorStatus.notFound);
@@ -270,7 +280,18 @@ class DeepLinkService {
   /// dönüşmez).
   @visibleForTesting
   static DeepLinkAction? parseUri(Uri uri) {
-    if (uri.scheme.toLowerCase() != 'sitekapi') {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme == 'https') {
+      final tag = NfcDoorTagPayload.tryParseUri(uri);
+      if (tag == null) return null;
+      return DeepLinkAction(
+        type: DeepLinkActionType.nfcTapDoor,
+        siteCode: tag.siteCode,
+        doorId: tag.doorId,
+        localUid: tag.localUid,
+      );
+    }
+    if (scheme != 'sitekapi') {
       return null;
     }
     if (uri.toString().length > _maxUriLength) {

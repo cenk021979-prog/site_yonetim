@@ -60,6 +60,7 @@ import { surveyRouter } from './modules/survey_routes.js';
 import { visitorLogRouter } from './modules/visitor_log_routes.js';
 import { cardAccessRouter } from './modules/card_access_routes.js';
 import { sc500AccessRouter } from './modules/sc500_access_routes.js';
+import { sc500NfcPublicRouter } from './modules/sc500_nfc_public_routes.js';
 import { deviceIntegrationsRouter } from './modules/device_integrations_routes.js';
 import { paymentConnectionRouter } from './modules/payment_connection_routes.js';
 import { plateRecognitionRouter } from './modules/plate_recognition_routes.js';
@@ -203,6 +204,8 @@ app.use(visitorLogRouter);
 app.use(cardAccessRouter);
 // SC500D gecis terminali (F1): /bridge/v1/* (kopru anahtari, Long-Polling) + /manager/sites/:siteCode/sc500/* (modul sc500_access, varsayilan KAPALI).
 app.use(sc500AccessRouter);
+// SC500D F4c: pasif NFC kapi etiketi halka acik dogrulama ve yonlendirme uclari (/.well-known/*, /nfc/door).
+app.use(sc500NfcPublicRouter);
 // Kart odemesi saglayici arayuzu (F6; kapisi Aidat ve Finans temel modulu, her sitede acik) + kamera/plaka baglastiricilari (T8; modul plate_cameras, varsayilan KAPALI).
 app.use(deviceIntegrationsRouter);
 // Online tahsilat saglayici baglantisi (116; yonetici yazar, kurul okur; sirlar sifreli, PAYMENT_SECRET_KEY yoksa 503 PAYMENT_NOT_CONFIGURED).

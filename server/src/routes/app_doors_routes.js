@@ -242,11 +242,13 @@ appDoorsRouter.post('/app/doors/:id/open', authRequired, doorCommandRateLimiter,
 
         const apartmentLabel = await apartmentLabelForUser(req.authUser, ['apartment_owner']);
 
-        const triggerType = body.source === 'voice'
-          ? 'voice'
-          : (body.source === 'screen_qr'
-            ? 'screen_qr'
-            : (body.source === 'widget' ? 'widget' : 'cloud_app'));
+        const triggerType = (body.trigger_source === 'nfc_tap' || body.source === 'nfc_tap')
+          ? 'sc500_nfc_tap_remote'
+          : (body.source === 'voice'
+            ? 'voice'
+            : (body.source === 'screen_qr'
+              ? 'screen_qr'
+              : (body.source === 'widget' ? 'widget' : 'cloud_app')));
         await recordDoorAccessLog({
           siteCode: Number(door.site_code),
           doorId: Number(door.id),
@@ -488,6 +490,7 @@ appDoorsRouter.post('/app/doors/:id/local-open-notify', authRequired, doorComman
       apartmentLabel,
       openedAt: new Date(),
       ipAddress: req.ip,
+      ...(body.trigger_source === 'nfc_tap' ? { triggerType: 'sc500_nfc_tap_local' } : {}),
     });
 
     return res.status(200).json({ ok: true, recorded: true });

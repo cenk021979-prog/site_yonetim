@@ -2,6 +2,7 @@ package tr.com.gudeteknoloji.siteyonetim
 
 import android.app.Activity
 import android.content.Intent
+import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -89,7 +90,23 @@ class NfcReaderBridge(
     @Volatile
     private var sessionActive = false
 
+    @Volatile
+    private var pendingWrite: PendingWrite? = null
+
+    private data class PendingWrite(
+        val uri: String,
+        val androidPackage: String,
+        val lockReadOnly: Boolean,
+        val result: MethodChannel.Result
+    )
+
     private val readerCallback = NfcAdapter.ReaderCallback { tag ->
+        val writeTask = pendingWrite
+        if (writeTask != null) {
+            pendingWrite = null
+            handleWriteTag(tag, writeTask)
+            return@ReaderCallback
+        }
         val payload = extractTagPayload(tag)
         mainHandler.post {
             eventSink?.success(payload)
@@ -134,7 +151,40 @@ class NfcReaderBridge(
             }
             "stopSession" -> {
                 sessionActive = false
+                cancelPendingWrite()
                 disableReaderMode()
+                result.success(true)
+            }
+            "writeNdefUri" -> {
+                val adapter = NfcAdapter.getDefaultAdapter(activity)
+                if (adapter == null) {
+                    result.error("NFC_UNSUPPORTED", "Bu cihazda NFC donanımı bulunmuyor.", null)
+                    return
+                }
+                if (!adapter.isEnabled) {
+                    result.error("NFC_DISABLED", "NFC kapalı. Cihaz ayarlarından NFC'yi açın.", null)
+                    return
+                }
+                val uri = call.argument<String>("uri")?.trim().orEmpty()
+                val pkg = call.argument<String>("androidPackage")?.trim().orEmpty()
+                val lockReadOnly = call.argument<Boolean>("lockReadOnly") == true
+                if (!uri.startsWith("https://")) {
+                    result.error("INVALID_URI", "Yalnızca HTTPS NDEF URI yazılabilir.", null)
+                    return
+                }
+                cancelPendingWrite()
+                pendingWrite = PendingWrite(uri, pkg, lockReadOnly, result)
+                try {
+                    sessionActive = true
+                    enableReaderMode(adapter)
+                } catch (e: Exception) {
+                    pendingWrite = null
+                    sessionActive = false
+                    result.error("NFC_WRITE_START_FAILED", e.message ?: "NFC yazma modu başlatılamadı.", null)
+                }
+            }
+            "cancelWrite" -> {
+                cancelPendingWrite()
                 result.success(true)
             }
             "openSettings" -> {
@@ -186,10 +236,141 @@ class NfcReaderBridge(
 
     fun onDestroy() {
         sessionActive = false
+        cancelPendingWrite()
         disableReaderMode()
         eventSink = null
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
+    }
+
+    private fun cancelPendingWrite() {
+        val current = pendingWrite ?: return
+        pendingWrite = null
+        mainHandler.post {
+            try {
+                current.result.success(
+                    mapOf(
+                        "ok" to false,
+                        "verified" to false,
+                        "lockedReadOnly" to false,
+                        "message" to "Yazma işlemi iptal edildi."
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun handleWriteTag(tag: Tag, task: PendingWrite) {
+        val records = mutableListOf(NdefRecord.createUri(task.uri))
+        if (task.androidPackage.isNotEmpty()) {
+            records.add(NdefRecord.createApplicationRecord(task.androidPackage))
+        }
+        val msg = NdefMessage(records.toTypedArray())
+
+        val ndef = Ndef.get(tag)
+        if (ndef == null) {
+            mainHandler.post {
+                task.result.success(
+                    mapOf(
+                        "ok" to false,
+                        "verified" to false,
+                        "lockedReadOnly" to false,
+                        "message" to "Etiket NDEF formatında değil."
+                    )
+                )
+            }
+            return
+        }
+
+        try {
+            ndef.connect()
+            if (!ndef.isWritable) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to true,
+                            "message" to "Etiket zaten salt-okunur kilitli."
+                        )
+                    )
+                }
+                return
+            }
+            if (ndef.maxSize < msg.toByteArray().size) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to false,
+                            "message" to "Etiket kapasitesi yetersiz (NTAG213/215 kullanın)."
+                        )
+                    )
+                }
+                return
+            }
+
+            ndef.writeNdefMessage(msg)
+
+            val readBack = ndef.ndefMessage
+            val verified = readBack?.records?.any { rec ->
+                rec.tnf == NdefRecord.TNF_WELL_KNOWN &&
+                    rec.type.contentEquals(NdefRecord.RTD_URI) &&
+                    parseNdefRecord(rec) == task.uri
+            } == true
+
+            if (!verified) {
+                mainHandler.post {
+                    task.result.success(
+                        mapOf(
+                            "ok" to false,
+                            "verified" to false,
+                            "lockedReadOnly" to false,
+                            "message" to "Doğrulama okuması başarısız; etiket kilitlenmedi."
+                        )
+                    )
+                }
+                return
+            }
+
+            var locked = false
+            if (task.lockReadOnly && ndef.canMakeReadOnly()) {
+                locked = ndef.makeReadOnly()
+            }
+
+            mainHandler.post {
+                task.result.success(
+                    mapOf(
+                        "ok" to true,
+                        "verified" to true,
+                        "lockedReadOnly" to locked,
+                        "message" to if (locked) {
+                            "Etiket yazıldı, doğrulandı ve kalıcı kilitlendi."
+                        } else {
+                            "Etiket yazıldı ve doğrulandı (kilitleme kapalı)."
+                        }
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            mainHandler.post {
+                task.result.success(
+                    mapOf(
+                        "ok" to false,
+                        "verified" to false,
+                        "lockedReadOnly" to false,
+                        "message" to (e.message ?: "Etiket yazılırken hata oluştu.")
+                    )
+                )
+            }
+        } finally {
+            try {
+                ndef.close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun enableReaderMode(adapter: NfcAdapter) {

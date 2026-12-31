@@ -33,6 +33,11 @@ import {
   rotateSc500TokensForSite,
   syncBridgeCredentials,
 } from '../src/modules/sc500_access_service.js';
+import {
+  buildAppleAppSiteAssociationPayload,
+  buildAssetLinksPayload,
+  sc500NfcPublicRouter,
+} from '../src/modules/sc500_nfc_public_routes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -516,5 +521,49 @@ describe('F4b: LOCALCTRL_V3 cross-language vectors, user_key, revocation & attri
     assert.equal(logged[0].triggerType, 'sc500_app_local');
     assert.equal(logged[0].userCode, 77);
     assert.equal(logged[0].userName, 'Zeynep Kaya');
+  });
+});
+
+describe('F4c: passive NFC door tag well-known & landing endpoints', () => {
+  it('buildAssetLinksPayload and buildAppleAppSiteAssociationPayload reflect env config', () => {
+    assert.deepEqual(buildAssetLinksPayload({}), []);
+    const fp = 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+    const al = buildAssetLinksPayload({ ANDROID_APP_LINK_SHA256: `${fp},invalid` });
+    assert.equal(al.length, 1);
+    assert.deepEqual(al[0].target.sha256_cert_fingerprints, [fp]);
+
+    assert.deepEqual(buildAppleAppSiteAssociationPayload({}).applinks.details, []);
+    const aasa = buildAppleAppSiteAssociationPayload({ IOS_APP_LINK_APP_ID: 'TEAM123.tr.com.gudeteknoloji.siteyonetim' });
+    assert.equal(aasa.applinks.details.length, 1);
+    assert.equal(aasa.applinks.details[0].appIDs[0], 'TEAM123.tr.com.gudeteknoloji.siteyonetim');
+  });
+
+  it('sc500NfcPublicRouter escapes XSS and serves valid NFC door page', async () => {
+    const layer = sc500NfcPublicRouter.stack.find((l) => l.route?.path === '/nfc/door');
+    assert.ok(layer);
+    const handler = layer.route.stack[0].handle;
+
+    const invoke = (query) => {
+      const headers = {};
+      let statusCode = 0;
+      let body = '';
+      const res = {
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+        status(code) { statusCode = code; return this; },
+        send(payload) { body = String(payload); return this; },
+      };
+      handler({ query }, res);
+      return { statusCode, headers, body };
+    };
+
+    const ok = invoke({ s: '1001', d: '5', u: 'SC500D_R11033' });
+    assert.equal(ok.statusCode, 200);
+    assert.match(ok.body, /sitekapi:\/\/open\?siteCode=1001&amp;doorId=5/);
+    assert.match(ok.body, /SC500D_R11033/);
+
+    const xss = invoke({ s: '<script>alert(1)</script>', d: '5', u: 'BAD' });
+    assert.equal(xss.statusCode, 200);
+    assert.ok(!xss.body.includes('<script>'));
+    assert.match(xss.body, /eksik veya geçersiz/);
   });
 });

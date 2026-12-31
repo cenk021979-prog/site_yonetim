@@ -62,6 +62,24 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="sitekapi"/>
             </intent-filter>
+            <!-- Pasif NFC kapı etiketi (F4c / K9): Android App Links -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="https"
+                    android:host="api.gudeteknoloji.com.tr"
+                    android:pathPrefix="/nfc/door"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data
+                    android:scheme="https"
+                    android:host="api.gudeteknoloji.com.tr"
+                    android:pathPrefix="/nfc/door"/>
+            </intent-filter>
         </activity>
         <!-- Dekont paylaşma (Dalga 2 / 2B): banka uygulamasından "Paylaş" ile PDF / JPEG / PNG. AYRI, arayüzsüz etkinlik: MainActivity'nin başlatma modu değişmez.
              Yalnız content:// kabul edilir (kodda); dosya cache/share_inbox'a kopyalanır, MainActivity öne gelir. -->

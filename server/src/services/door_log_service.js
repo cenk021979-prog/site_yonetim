@@ -482,7 +482,9 @@ export async function recordLocalOpenNotifyLog({
   apartmentLabel = null,
   openedAt = new Date(),
   ipAddress = null,
+  triggerType = LOCAL_OPEN_APP_TRIGGER,
 }, db = pool) {
+  const safeTrigger = ALLOWED_TRIGGER_TYPES.has(triggerType) ? triggerType : LOCAL_OPEN_APP_TRIGGER;
   try {
     if (!siteCode) {
       console.warn('[Door Log] siteCode eksik oldugu icin log kaydedilemedi.');
@@ -497,7 +499,7 @@ export async function recordLocalOpenNotifyLog({
       userName || 'Yetkili Kullanıcı',
       userRole || 'apartment_owner',
       apartmentLabel,
-      LOCAL_OPEN_APP_TRIGGER,
+      safeTrigger,
       when,
       ipAddress,
     ]);

@@ -219,6 +219,27 @@ class TestLocalCtrlV3Udp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rejected["error"], "unauthorized")
         self.assertEqual(len(self.open_calls), 1)
 
+    async def test_v3_nfc_tap_source_propagates(self):
+        disc = await self._send_and_recv({"action": "discover", "target_uid": self.uid})
+        ch = disc["ch"]
+        uk77 = derive_local_v3_user_key(self.token, 77)
+        sig77 = compute_local_v3_signature(uk77, "open", self.uid, ch, 77)
+        ok_resp = await self._send_and_recv(
+            {
+                "action": "open",
+                "v": 3,
+                "src": "nfc_tap",
+                "target_uid": self.uid,
+                "ch": ch,
+                "u": "77",
+                "sig": sig77,
+                "nonce": "nfc1",
+            }
+        )
+        self.assertTrue(ok_resp["ok"])
+        self.assertEqual(self.open_calls[0]["source"], "sc500_nfc_tap_local")
+        self.assertEqual(self.open_calls[0]["user_code"], 77)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,8 @@ import 'package:site_kapi_kontrol/models/guest_pass.dart';
 import 'package:site_kapi_kontrol/models/history_item.dart';
 import 'package:site_kapi_kontrol/models/legal_document.dart';
 import 'package:site_kapi_kontrol/models/local_door_access.dart';
+import 'package:site_kapi_kontrol/services/nfc_door_tag_service.dart';
+import 'package:site_kapi_kontrol/services/sc500_qr_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:site_kapi_kontrol/models/managed_user_page.dart';
 import 'package:site_kapi_kontrol/models/manager_contact.dart';
@@ -3475,9 +3477,13 @@ class AuthService extends ChangeNotifier {
     return await _localDoorService.isDeviceReachableLocally(deviceUid);
   }
 
+  final NfcDoorTapDebouncer _nfcDoorTapDebouncer = NfcDoorTapDebouncer();
+  final Sc500QrService _sc500QrService = Sc500QrService();
+
   Future<(DoorRuntimeStatus?, String?)> openDoor({
     required int doorId,
     DoorRecord? door,
+    String? triggerSource,
   }) async {
     final active = session;
     if (active == null) {
@@ -3506,7 +3512,10 @@ class AuthService extends ChangeNotifier {
     // YEREL AĞ YALNIZCA cihaz canlı beacon gönderiyorsa, kapı yerel açmaya izin veriyorsa
     // ve sunucudan alınmış yerel erişim token'ı varsa denenir (C4: token yoksa yerel yok).
     if (allowLocal) {
-      final localResult = await _tryOpenDoorLocallyIfAlive(door);
+      final localResult = await _tryOpenDoorLocallyIfAlive(
+        door,
+        triggerSource: triggerSource,
+      );
       if (localResult != null) {
         return localResult;
       }
@@ -3544,6 +3553,7 @@ class AuthService extends ChangeNotifier {
           token: active.token,
           doorId: doorId,
           location: location,
+          triggerSource: triggerSource,
         );
       } on ApiException catch (e) {
         // Kapı bayrakları bayat olabilir: sunucu konum istiyorsa (hiçbir yan etki olmadan
@@ -3558,6 +3568,7 @@ class AuthService extends ChangeNotifier {
             token: active.token,
             doorId: doorId,
             location: GeofenceService.locationRequestFields(position),
+            triggerSource: triggerSource,
           );
         } else {
           rethrow;
@@ -4162,9 +4173,101 @@ class AuthService extends ChangeNotifier {
 
   /// Yerel yolu yalnızca cihaz canlı beacon gönderiyorsa, telefon yerel Wi-Fi'deyse ve
   /// geçerli bir token önbellekteyse dener. Başarısızsa null döner (bulutla devam edilir).
+  /// Pasif NFC kapı etiketi dokunuşunu 3 katmanlı stratejiyle yürütür (F4c / K9):
+  /// 1) 4 sn debounce -> 2) LOCALCTRL v2/v3 (site Wi-Fi) -> 3) HTTPS -> 4) çevrimdışı TOTP QR.
+  Future<NfcDoorTapResult> handleNfcDoorTap(NfcDoorTagPayload tag) async {
+    final active = session;
+    if (active == null) {
+      return const NfcDoorTapResult(
+        outcome: NfcDoorTapOutcome.unauthorized,
+        message: 'Lütfen önce uygulamaya giriş yapın.',
+      );
+    }
+
+    final orchestrator = NfcDoorTapOrchestrator(
+      debouncer: _nfcDoorTapDebouncer,
+      tryOpenLocal: (t) async {
+        final uid = t.localUid?.trim().toUpperCase();
+        if (uid == null || uid.isEmpty) return false;
+        final cached = _localDoorCache[uid];
+        if (cached == null || !cached.isUsable) return false;
+        if (!await _localDoorService.hasLocalWifiConnection()) return false;
+        final live = _localDoorService.getCachedDevice(uid);
+        if (live == null || !live.isFresh) return false;
+
+        final res = await _localDoorService.openDoor(
+          LocalDoorAccess(
+            deviceUid: uid,
+            token: cached.token,
+            ip: live.ip,
+            port: live.port,
+            updatedAt: cached.updatedAt,
+            proto: cached.proto,
+            userCode: cached.userCode,
+            userKey: cached.userKey,
+          ),
+          triggerSource: NfcDoorTagPayload.triggerSource,
+        );
+        if (res.ok) {
+          unawaited(
+            api
+                .notifyLocalDoorOpened(
+                  token: active.token,
+                  doorId: t.doorId,
+                  localIp: res.ip ?? live.ip,
+                  triggerSource: NfcDoorTagPayload.triggerSource,
+                )
+                .catchError((Object e) {
+                  _handleSessionError(e, usedToken: active.token);
+                }),
+          );
+          return true;
+        }
+        return false;
+      },
+      tryOpenRemote: (t) async {
+        try {
+          final status = await api.openDoor(
+            token: active.token,
+            doorId: t.doorId,
+            triggerSource: NfcDoorTagPayload.triggerSource,
+          );
+          unawaited(_cacheLocalDoorAccess(status));
+          return NfcRemoteOpenAttempt(
+            ok: true,
+            message: '${status.door.doorName} için açma komutu gönderildi.',
+          );
+        } on ApiException catch (e) {
+          _handleSessionError(e, usedToken: active.token);
+          final unauthorized = e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404;
+          return NfcRemoteOpenAttempt(
+            ok: false,
+            message: e.message,
+            unauthorized: unauthorized,
+          );
+        }
+      },
+      loadOfflineQrCredential: (t) async {
+        final creds = await _sc500QrService.loadCachedCredentials();
+        final now = DateTime.now();
+        for (final cred in creds) {
+          if (cred.siteCode == t.siteCode &&
+              !cred.isExpiredAt(now) &&
+              cred.doors.any((d) => d.doorId == t.doorId)) {
+            return cred;
+          }
+        }
+        return null;
+      },
+    );
+
+    return orchestrator.execute(tag);
+  }
+
   Future<(DoorRuntimeStatus?, String?)?> _tryOpenDoorLocallyIfAlive(
-    DoorRecord door,
-  ) async {
+    DoorRecord door, {
+    String? triggerSource,
+  }) async {
     final uid = door.assignedDeviceUid?.trim().toUpperCase();
     if (uid == null || uid.isEmpty) {
       return null;
@@ -4184,7 +4287,10 @@ class AuthService extends ChangeNotifier {
     debugPrint(
       '[AuthService] Cihaz yerel ağda canlı (${liveBeacon.ip}), yerel UDP deneniyor...',
     );
-    final localResult = await _tryOpenDoorLocally(door);
+    final localResult = await _tryOpenDoorLocally(
+      door,
+      triggerSource: triggerSource,
+    );
     if (localResult != null && localResult.$1 != null) {
       return localResult;
     }
@@ -4195,8 +4301,9 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<(DoorRuntimeStatus?, String?)?> _tryOpenDoorLocally(
-    DoorRecord door,
-  ) async {
+    DoorRecord door, {
+    String? triggerSource,
+  }) async {
     final uid = door.assignedDeviceUid?.trim().toUpperCase();
     if (uid == null || uid.isEmpty) {
       return null;
@@ -4222,7 +4329,10 @@ class AuthService extends ChangeNotifier {
       userKey: cached.userKey,
     );
 
-    final result = await _localDoorService.openDoor(access);
+    final result = await _localDoorService.openDoor(
+      access,
+      triggerSource: triggerSource,
+    );
     if (!result.ok) {
       return (null, result.message);
     }
@@ -4251,6 +4361,7 @@ class AuthService extends ChangeNotifier {
               token: active.token,
               doorId: door.id,
               localIp: result.ip ?? access.ip,
+              triggerSource: triggerSource,
             )
             .catchError((Object e) {
               _handleSessionError(e, usedToken: active.token);

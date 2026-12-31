@@ -251,6 +251,22 @@ class NfcCardReading {
   }
 }
 
+/// Pasif NFC kapı etiketi yazma sonucu (F4c).
+@immutable
+class NfcTagWriteResult {
+  const NfcTagWriteResult({
+    required this.ok,
+    required this.verified,
+    required this.lockedReadOnly,
+    required this.message,
+  });
+
+  final bool ok;
+  final bool verified;
+  final bool lockedReadOnly;
+  final String message;
+}
+
 /// NFC donanım köprüsü soyutlaması (test edilebilirlik için).
 abstract class NfcReaderBackend {
   Future<NfcHardwareStatus> getStatus();
@@ -260,8 +276,19 @@ abstract class NfcReaderBackend {
   Stream<NfcCardReading> get tagStream;
 }
 
+/// Pasif NFC kapı etiketi yazıcı soyutlaması (F4c; mevcut [NfcReaderBackend] sözleşmesini değiştirmez).
+abstract class NfcTagWriterBackend {
+  Future<NfcTagWriteResult> writeDoorTag({
+    required String uri,
+    required String androidPackage,
+    required bool lockReadOnly,
+  });
+
+  Future<void> cancelWrite();
+}
+
 /// Android (`NfcReaderBridge`) ve iOS (`CoreNFC`) platform kanalı uygulaması.
-class MethodChannelNfcReaderBackend implements NfcReaderBackend {
+class MethodChannelNfcReaderBackend implements NfcReaderBackend, NfcTagWriterBackend {
   MethodChannelNfcReaderBackend();
 
   static const MethodChannel _method = MethodChannel(
@@ -324,6 +351,72 @@ class MethodChannelNfcReaderBackend implements NfcReaderBackend {
         .where((event) => event is Map)
         .map((event) => NfcCardReading.fromPlatformEvent(event as Map))
         .where((reading) => reading.uidBytes.isNotEmpty);
+  }
+
+  @override
+  Future<NfcTagWriteResult> writeDoorTag({
+    required String uri,
+    required String androidPackage,
+    required bool lockReadOnly,
+  }) async {
+    if (kIsWeb) {
+      return const NfcTagWriteResult(
+        ok: false,
+        verified: false,
+        lockedReadOnly: false,
+        message: 'Web ortamında NFC etiket yazılamaz.',
+      );
+    }
+    try {
+      final raw = await _method.invokeMapMethod<dynamic, dynamic>(
+        'writeNdefUri',
+        <String, dynamic>{
+          'uri': uri,
+          'androidPackage': androidPackage,
+          'lockReadOnly': lockReadOnly,
+        },
+      );
+      if (raw == null) {
+        return const NfcTagWriteResult(
+          ok: false,
+          verified: false,
+          lockedReadOnly: false,
+          message: 'Etiket yazma yanıtı alınamadı.',
+        );
+      }
+      return NfcTagWriteResult(
+        ok: raw['ok'] == true,
+        verified: raw['verified'] == true,
+        lockedReadOnly: raw['lockedReadOnly'] == true,
+        message: (raw['message'] as String?) ?? 'İşlem tamamlandı.',
+      );
+    } on MissingPluginException {
+      return const NfcTagWriteResult(
+        ok: false,
+        verified: false,
+        lockedReadOnly: false,
+        message: 'Bu platformda NFC etiket yazma henüz desteklenmiyor.',
+      );
+    } on PlatformException catch (e) {
+      return NfcTagWriteResult(
+        ok: false,
+        verified: false,
+        lockedReadOnly: false,
+        message: e.message ?? 'NFC etiket yazılamadı.',
+      );
+    }
+  }
+
+  @override
+  Future<void> cancelWrite() async {
+    if (kIsWeb) return;
+    try {
+      await _method.invokeMethod<bool>('cancelWrite');
+    } on MissingPluginException {
+      // Yoksay.
+    } on PlatformException {
+      // Yoksay.
+    }
   }
 }
 

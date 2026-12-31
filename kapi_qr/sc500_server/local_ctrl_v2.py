@@ -476,6 +476,8 @@ class LocalCtrlV2Server:
         sig = decoded.get("sig")
         nonce = decoded.get("nonce")
         raw_version = decoded.get("v")
+        raw_src = str(decoded.get("src") or "").strip().lower()
+        event_source = "sc500_nfc_tap_local" if raw_src == "nfc_tap" else "sc500_app_local"
         now = self._clock()
         uid = dev["local_uid"]
         state = self._get_state(uid)
@@ -587,7 +589,9 @@ class LocalCtrlV2Server:
 
         self._busy_uids.add(uid)
         task = asyncio.create_task(
-            self._execute_open(dev, state, action, ch, sig, nonce, addr, proto_version, user_code_str, user_code_int)
+            self._execute_open(
+                dev, state, action, ch, sig, nonce, addr, proto_version, user_code_str, user_code_int, event_source
+            )
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -598,6 +602,7 @@ class LocalCtrlV2Server:
         sn: str,
         reason: str,
         user_code: Optional[int],
+        event_source: str = "sc500_app_local",
     ) -> dict:
         try:
             sig_params = inspect.signature(open_fn).parameters
@@ -608,8 +613,8 @@ class LocalCtrlV2Server:
             accepts_user_code = False
 
         if accepts_user_code:
-            return await open_fn(sn, 1, "sc500_app_local", reason, user_code=user_code)  # type: ignore[call-arg]
-        return await open_fn(sn, 1, "sc500_app_local", reason)
+            return await open_fn(sn, 1, event_source, reason, user_code=user_code)  # type: ignore[call-arg]
+        return await open_fn(sn, 1, event_source, reason)
 
     async def _execute_open(
         self,
@@ -623,13 +628,14 @@ class LocalCtrlV2Server:
         proto_version: int = 2,
         user_code_str: str = "",
         user_code_int: Optional[int] = None,
+        event_source: str = "sc500_app_local",
     ) -> None:
         uid = dev["local_uid"]
         sn = dev["sn"]
         try:
             open_fn = self._open_door_fn or self.sc500_mgr.open_door
             reason = f"localctrl_v{proto_version} {action}"
-            res = await self._invoke_open_fn(open_fn, sn, reason, user_code_int)
+            res = await self._invoke_open_fn(open_fn, sn, reason, user_code_int, event_source)
             if not res or not res.get("ok"):
                 self._send_json(
                     self._with_nonce({"ok": False, "error": "role_mesgul", "device_uid": uid}, nonce),

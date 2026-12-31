@@ -3494,13 +3494,18 @@ class AuthApi {
     required String token,
     required int doorId,
     Map<String, dynamic>? location,
+    String? triggerSource,
   }) async {
     // Konum alanları (C3): latitude, longitude, accuracy, timestamp (ISO UTC), is_mocked.
+    final cleanSrc = triggerSource?.trim();
+    final Map<String, dynamic>? requestBody = (cleanSrc != null && cleanSrc.isNotEmpty)
+        ? <String, dynamic>{...?location, 'trigger_source': cleanSrc}
+        : location;
     final response = await _authorizedRequest(
       method: 'POST',
       path: '/app/doors/$doorId/open',
       token: token,
-      body: location,
+      body: requestBody,
       timeout: _doorOpenTimeout,
       timeoutMessage:
           'Kapı komutuna zamanında yanıt alınamadı. Kapı açılmış olabilir; durumu kontrol edip gerekirse tekrar deneyin.',
@@ -3542,7 +3547,9 @@ class AuthApi {
     required String token,
     required int doorId,
     String? localIp,
+    String? triggerSource,
   }) async {
+    final cleanSrc = triggerSource?.trim();
     final response = await _authorizedRequest(
       method: 'POST',
       path: '/app/doors/$doorId/local-open-notify',
@@ -3550,6 +3557,8 @@ class AuthApi {
       body: {
         if (localIp != null && localIp.trim().isNotEmpty)
           'local_ip': localIp.trim(),
+        if (cleanSrc != null && cleanSrc.isNotEmpty)
+          'trigger_source': cleanSrc,
       },
     );
     _ensureStatus(response, 200);

@@ -735,7 +735,10 @@ class LocalDoorService {
     return list.isNotEmpty ? list.first : null;
   }
 
-  Future<LocalDoorOpenResult> openDoor(LocalDoorAccess access) async {
+  Future<LocalDoorOpenResult> openDoor(
+    LocalDoorAccess access, {
+    String? triggerSource,
+  }) async {
     if (kIsWeb) {
       return const LocalDoorOpenResult(
         ok: false,
@@ -777,7 +780,12 @@ class LocalDoorService {
 
       if (effectiveIp != null) {
         debugPrint('[YerelKapi] Canlı beacon önbelleği kullanılıyor -> $effectiveIp');
-        final udpOpened = await _directUdpOpen(effectiveIp, access, wifiAddress: wifiAddr);
+        final udpOpened = await _directUdpOpen(
+          effectiveIp,
+          access,
+          wifiAddress: wifiAddr,
+          triggerSource: triggerSource,
+        );
         if (udpOpened) {
           debugPrint('[YerelKapi] Canlı önbellek ile komut iletildi, cihaz yanıt verdi ($effectiveIp)');
           return LocalDoorOpenResult(
@@ -924,6 +932,7 @@ class LocalDoorService {
     String ip,
     LocalDoorAccess access, {
     InternetAddress? wifiAddress,
+    String? triggerSource,
   }) async {
     final targetUid = access.deviceUid.trim().toUpperCase();
     // C4: token veya v3 kimliği olmadan açma paketi ASLA gönderilmez; hedef yalnızca özel ağ adresi olabilir.
@@ -956,9 +965,10 @@ class LocalDoorService {
     var challenge = (cached != null && cached.ip == ip) ? (cached.freshChallenge ?? '') : '';
     var retried = false;
 
+    final cleanSrc = triggerSource?.trim();
     List<int> buildPayload(String ch) {
       if (useV3) {
-        return utf8.encode(jsonEncode({
+        final payload = <String, dynamic>{
           'action': 'open',
           'v': 3,
           'target_uid': targetUid,
@@ -974,9 +984,13 @@ class LocalDoorService {
                   userCode: access.userCode!,
                 ),
           'nonce': nonce,
-        }));
+        };
+        if (cleanSrc != null && cleanSrc.isNotEmpty) {
+          payload['src'] = cleanSrc;
+        }
+        return utf8.encode(jsonEncode(payload));
       }
-      return utf8.encode(jsonEncode({
+      final payload = <String, dynamic>{
         'action': 'open',
         'target_uid': targetUid,
         'device_uid': targetUid,
@@ -985,7 +999,11 @@ class LocalDoorService {
             ? ''
             : localOpenSignature(token: access.token, uid: targetUid, challenge: ch),
         'nonce': nonce,
-      }));
+      };
+      if (cleanSrc != null && cleanSrc.isNotEmpty) {
+        payload['src'] = cleanSrc;
+      }
+      return utf8.encode(jsonEncode(payload));
     }
 
     final completer = Completer<bool>();
